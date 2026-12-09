@@ -4,7 +4,7 @@ import {
   TrendingUp, Clock, CheckCircle2, ChevronLeft,
   ArrowLeft, Target, Wallet, CalendarClock,
   Sparkles, DollarSign, RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
-  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown
+  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send
 } from "lucide-react";
 
 // ============ API ============
@@ -24,6 +24,7 @@ const API = {
   campaigns: `${API_BASE}/crm/campaigns`,
   campaignSave: `${API_BASE}/crm/campaign/save`,
   summarize: `${API_BASE}/crm/lead/summarize`,
+  sendMarketing: `${API_BASE}/crm/lead/send-marketing`,
   users:    `${API_BASE}/crm/users`,
   userSave: `${API_BASE}/crm/user/save`,
   userDelete: `${API_BASE}/crm/user/delete`,
@@ -4205,6 +4206,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
                 )}
               </div>
             );
+            const marketingBlock = <MarketingEmailButton lead={lead} session={session} canEdit={canEdit} onSave={onSave} />;
             const detailBlock = (
               <div style={styles.detailGrid} className="detail-grid">
                 <OwnerDetail lead={lead} owners={owners} canEdit={canEdit} onSave={onSave} />
@@ -4269,7 +4271,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
             return maximized ? (
               <div className="drawer-grid-2col">
                 <div>
-                  {topBlock}{contactBlock}{detailBlock}
+                  {topBlock}{contactBlock}{marketingBlock}{detailBlock}
                   <InvestmentsView lead={lead} />
                   {reasonBlock}
                   {notesBlock}
@@ -4285,7 +4287,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
               </div>
             ) : (
               <>
-                {topBlock}{contactBlock}{detailBlock}
+                {topBlock}{contactBlock}{marketingBlock}{detailBlock}
                 <InvestmentsView lead={lead} />
                 {reasonBlock}
                 {notesBlock}
@@ -4580,6 +4582,106 @@ function SummaryNotes({ lead, onSave }) {
           {saving ? "שומר…" : "הוסף"}
         </button>
       </div>
+    </div>
+  );
+}
+
+// "שליחת חומר שיווקי" — emails the lead the Kappa deck plus links to the site
+// and Captain Kappa, from ofer@kappainv.com (n8n: Kappa CRM - Marketing Email).
+// The workflow looks the address up in the Leads sheet by id and records
+// marketing_sent_at / marketing_sent_by on the row; we mirror that locally.
+const MARKETING_FROM = "ofer@kappainv.com";
+function MarketingEmailButton({ lead, session, canEdit, onSave }) {
+  const [confirming, setConfirming] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const email = String(lead.email || "").trim();
+  const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+  const sentAt = String(lead.marketing_sent_at || "").trim();
+  const sentDay = sentAt.split(" ")[0];
+  const disabled = !canEdit || !hasEmail || sending;
+
+  useEffect(() => { setError(""); setConfirming(false); }, [lead.id]);
+  useEffect(() => {
+    if (!confirming) return undefined;
+    const onKey = (e) => { if (e.key === "Escape" && !sending) setConfirming(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirming, sending]);
+
+  const send = async () => {
+    if (sending) return;
+    setSending(true);
+    setError("");
+    try {
+      const res = await fetch(API.sendMarketing, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: lead.id, sent_by: (session && (session.name || session.email)) || "" }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok || !out.ok) {
+        throw new Error(out.error === "no_valid_email" ? "בליד אין כתובת מייל תקינה."
+          : out.error === "lead_not_found" ? "הליד לא נמצא בגיליון. רענן את הדף ונסה שוב."
+          : "השליחה נכשלה. נסה שוב, ואם זה חוזר פנה לאריה.");
+      }
+      setConfirming(false);
+      await onSave(
+        { ...lead, marketing_sent_at: out.sent_at || "", marketing_sent_by: out.sent_by || "" },
+        { message: `החומר השיווקי נשלח ל-${lead.name || email}` },
+      );
+    } catch (e) {
+      setConfirming(false);
+      setError((e && e.message) || "השליחה נכשלה.");
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const title = !hasEmail ? "אין בליד כתובת מייל"
+    : !canEdit ? "אין לך הרשאה לשלוח"
+    : sentAt ? `נשלח ב-${sentAt}${lead.marketing_sent_by ? ` ע״י ${lead.marketing_sent_by}` : ""} · לחיצה לשליחה חוזרת`
+    : `שליחת המצגת וקישורים לאתר ולקפטן קאפה מ-${MARKETING_FROM}`;
+
+  return (
+    <div style={styles.marketingWrap}>
+      <button
+        type="button"
+        style={{
+          ...styles.marketingBtn,
+          ...(sentAt ? styles.marketingBtnSent : {}),
+          opacity: disabled ? 0.5 : 1,
+          cursor: disabled ? "not-allowed" : "pointer",
+        }}
+        disabled={disabled}
+        title={title}
+        onClick={() => { setError(""); setConfirming(true); }}
+      >
+        {sending ? "שולח…" : sentAt
+          ? <><CheckCircle2 size={16} /> חומר שיווקי נשלח · {sentDay}</>
+          : <><Send size={16} /> שליחת חומר שיווקי</>}
+      </button>
+      {!hasEmail && <div style={styles.marketingHint}>כדי לשלוח חומר שיווקי צריך להוסיף לליד כתובת מייל.</div>}
+      {error && <div style={styles.aiSummaryError}>{error}</div>}
+
+      {confirming && (
+        <div style={styles.confirmOverlay} onClick={() => !sending && setConfirming(false)}>
+          <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.confirmIcon}><Send size={24} color={KAPPA.teal} /></div>
+            <h3 style={styles.confirmTitle}>שליחת חומר שיווקי ל{lead.name ? `-${lead.name}` : "ליד"}</h3>
+            <p style={styles.confirmText}>
+              המייל יישלח מ-<span dir="ltr">{MARKETING_FROM}</span> אל <span dir="ltr">{email}</span>,
+              עם המצגת מצורפת וקישורים לאתר קאפה ולקפטן קאפה.
+              {sentAt && <><br /><b>שים לב:</b> החומר כבר נשלח לליד הזה ב-{sentAt}.</>}
+            </p>
+            <div style={styles.confirmBtns}>
+              <button style={{ ...styles.confirmPrimary, opacity: sending ? 0.6 : 1 }} disabled={sending} onClick={send}>
+                {sending ? "שולח…" : sentAt ? "שלח שוב" : "שלח"}
+              </button>
+            </div>
+            <button style={styles.confirmCancel} disabled={sending} onClick={() => setConfirming(false)}>ביטול</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -5285,6 +5387,10 @@ const styles = {
   summaryAddBtn: { flexShrink: 0, padding: "9px 16px", borderRadius: 9, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   meetingLinkOpen: { display: "inline-flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, textDecoration: "none" },
   aiSummaryError: { color: "#EF4444", fontSize: 12.5, marginTop: 8, fontWeight: 600 },
+  marketingWrap: { marginTop: -8, marginBottom: 20 },
+  marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "11px", borderRadius: 10, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 14, fontWeight: 700, fontFamily: FONT },
+  marketingBtnSent: { background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}` },
+  marketingHint: { color: "#94A3B8", fontSize: 12.5, marginTop: 6, textAlign: "center" },
   aiSummaryResult: { marginTop: 14, background: "#fff", borderRadius: 10, padding: "12px 14px", border: `1px solid ${KAPPA.teal}33` },
   journeyPromo: { background: `linear-gradient(135deg, ${KAPPA.tealSoft}, #F0FBFC)`, borderRadius: 14, padding: "18px", marginBottom: 18, border: `1px solid ${KAPPA.teal}22` },
   promoHead: { display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, marginBottom: 18 },
