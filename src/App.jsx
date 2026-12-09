@@ -480,6 +480,13 @@ const isDue = (d) => {
   const p = (s) => { const [dd, mm, yy] = s.split("/").map(Number); return new Date(yy, mm - 1, dd); };
   try { return p(d) <= new Date(); } catch { return false; }
 };
+// Closed and lost leads are out of play: no call reminders, red "due" dates or
+// "דחה יום" for them — the dashboard count and the call-task sync already
+// follow the same rule. The stored date is left alone, so reopening a lead
+// brings it back.
+const OUT_OF_PLAY_STAGES = ["closed", "lost"];
+const isInPlay = (lead) => !OUT_OF_PLAY_STAGES.includes(String((lead && lead.stage) || ""));
+const isCallDue = (lead) => isInPlay(lead) && isDue(lead && lead.next_call);
 // dd/mm/yyyy  ->  yyyy-mm-dd  (what <input type=date> needs)
 const dmyToISO = (s) => {
   const d = parseDMY(s);
@@ -932,7 +939,7 @@ export default function App() {
     const funnelLeads = leads.filter((l) => FUNNEL_STAGES.includes(l.stage));
     const pipeline = funnelLeads.reduce((s, l) => s + (Number(l.amount) || 0), 0);
     const committed = [...interested, ...closed].reduce((s, l) => s + (Number(l.amount) || 0), 0);
-    const dueCalls = leads.filter((l) => l.stage !== "closed" && l.stage !== "lost" && isDue(l.next_call)).length;
+    const dueCalls = leads.filter(isCallDue).length;
     const stuck = funnelLeads.filter(isStuck).length;
     return { total: funnelLeads.length, interested: interested.length, pipeline, committed, dueCalls, stuck };
   }, [leads]);
@@ -3113,7 +3120,7 @@ function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, 
         <tbody>
           {sorted.map((l) => {
             const st = stageOf(l.stage);
-            const due = isDue(l.next_call);
+            const due = isCallDue(l);
             const age = daysInStage(l);
             const stuck = isStuck(l);
             return (
@@ -3165,7 +3172,8 @@ function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, 
 }
 
 function LeadCard({ lead, stage, onClick, onPointerDown, dragging, isMobile, onSnooze, onContacted, compact }) {
-  const due = isDue(lead.next_call);
+  const inPlay = isInPlay(lead);
+  const due = isCallDue(lead);
   const age = daysInStage(lead);
   const stuck = isStuck(lead);
   const startRef = React.useRef(null);
@@ -3213,7 +3221,7 @@ function LeadCard({ lead, stage, onClick, onPointerDown, dragging, isMobile, onS
       </div>
       <div style={{ ...styles.leadFoot, ...(compact ? styles.leadFootFit : {}) }}>
         <span style={{ ...styles.leadCampaign, ...(compact ? styles.ellipsis : {}) }}>{lead.campaign}</span>
-        {lead.next_call && (
+        {inPlay && lead.next_call && (
           <span style={{ ...styles.leadCall, color: due ? "#EF4444" : "#94A3B8" }}>
             <Clock size={11} /> {lead.next_call}
           </span>
@@ -3225,13 +3233,15 @@ function LeadCard({ lead, stage, onClick, onPointerDown, dragging, isMobile, onS
         <div className="card-quick" style={styles.quickFloat} onPointerDown={(e) => e.stopPropagation()}>
           <button style={styles.quickIconBtn} title="שוחחנו היום" aria-label="שוחחנו היום"
             onClick={(e) => { e.stopPropagation(); onContacted && onContacted(lead); }}><Phone size={13} /></button>
-          <button style={styles.quickIconBtn} title="דחה שיחה ביום" aria-label="דחה יום"
-            onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}><CalendarClock size={13} /></button>
+          {inPlay && (
+            <button style={styles.quickIconBtn} title="דחה שיחה ביום" aria-label="דחה יום"
+              onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}><CalendarClock size={13} /></button>
+          )}
         </div>
       ) : (
         <div className="card-quick" style={{ ...styles.quickRow, ...(isMobile ? { opacity: 1 } : {}) }} onPointerDown={(e) => e.stopPropagation()}>
           <button style={styles.quickBtn} onClick={(e) => { e.stopPropagation(); onContacted && onContacted(lead); }}>שוחחנו היום</button>
-          <button style={styles.quickBtn} onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}>דחה יום</button>
+          {inPlay && <button style={styles.quickBtn} onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}>דחה יום</button>}
         </div>
       )}
     </div>
@@ -3266,6 +3276,7 @@ function UsersAdmin({ session, flash, leads }) {
     });
     leads.forEach((l) => parseTasks(l).forEach((t) => {
       if (t.done) return;
+      if (t.type === CALL_TYPE && !isInPlay(l)) return;
       const o = String(t.owner || l.owner || "").toLowerCase();
       if (!o) return;
       out[o] = out[o] || { leads: 0, tasks: 0 };
@@ -3542,6 +3553,7 @@ function TasksBoard({ leads, session, onOpen, onToggle, onSnooze, flash }) {
     leads.forEach((lead) => {
       parseTasks(lead).forEach((t) => {
         if (!showDone && t.done) return;
+        if (!t.done && t.type === CALL_TYPE && !isInPlay(lead)) return;
         if (scope === "mine" && String(t.owner || lead.owner || "") !== me) return;
         out.push({ lead, task: t, due: parseDMY(t.due) });
       });
@@ -4216,7 +4228,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
                   onCommit={(v) => onSave({ ...lead, meeting_date: v })} />
                 <DateDetail label="קשר אחרון" value={lead.last_contact || ""} canEdit={canEdit}
                   onCommit={(v) => onSave({ ...lead, last_contact: v })} />
-                <DateDetail label="שיחה הבאה" value={lead.next_call || ""} highlight={isDue(lead.next_call)} canEdit={canEdit}
+                <DateDetail label="שיחה הבאה" value={lead.next_call || ""} highlight={isCallDue(lead)} canEdit={canEdit}
                   onCommit={(v) => onSave({ ...lead, next_call: v })} />
               </div>
             );
