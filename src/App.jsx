@@ -165,7 +165,14 @@ const STAGES = [
 ];
 const ALL_STAGES = STAGES;
 const stageOf = (id) => ALL_STAGES.find((s) => s.id === id) || STAGES[STAGES.length - 1];
-const LOST_REASONS = ["לא מתאים", "לא מעוניין"];
+// Why a lead dropped out. "לא עונה" is kept apart from real objections: it
+// says more about a campaign's lead quality than about the offer. The two
+// original reasons stay so older leads keep a valid value.
+const UNREACHABLE_REASON = "לא עונה / לא ניתן להשיג";
+const LOST_REASONS = [
+  UNREACHABLE_REASON, "סכום המינימום", "חשש מהשקעה בארה״ב",
+  "תזמון / נזילות", "בחר בחלופה אחרת", "לא מתאים", "לא מעוניין",
+];
 // Stages that represent open, still-moving potential (excludes closed/lost).
 const FUNNEL_STAGES = ["new", "contact", "meeting", "future", "interested"];
 // Date fields (besides created_at) a lead can be filtered by, for the
@@ -2359,85 +2366,152 @@ function Bar({ label, count, max, color, suffix }) {
 }
 
 // Ordered path a lead is expected to travel. "future" and "lost" sit outside
-// it: they are outcomes, not steps, so counting them as funnel stages would
-// distort the conversion rates.
+// it: not every lead passes through them, so they're reported beside the
+// path rather than as steps of it.
 const FUNNEL_PATH = ["new", "contact", "meeting", "interested", "closed"];
 
-function FunnelTab({ events, bounds, leads }) {
-  const evs = events.filter((e) => inRange(parseStamp(e.changed_at), bounds));
-  // A lead can move into the same stage more than once; count distinct leads
-  // so a card dragged back and forth doesn't inflate the numbers.
-  const entered = {};
-  FUNNEL_PATH.concat(["future", "lost"]).forEach((s) => { entered[s] = new Set(); });
-  evs.forEach((e) => {
-    const to = String(e.to_stage || "").trim();
-    if (entered[to]) entered[to].add(String(e.lead_id || ""));
+// Every stage each lead has ever been moved into, from the Events log.
+function stagesByLead(events) {
+  const m = new Map();
+  events.forEach((e) => {
+    const id = String(e.lead_id || "").trim();
+    if (!id) return;
+    if (!m.has(id)) m.set(id, new Set());
+    m.get(id).add(String(e.to_stage || "").trim());
   });
-  const counts = FUNNEL_PATH.map((id) => ({ ...stageOf(id), id, count: entered[id].size }));
-  const maxCount = Math.max(1, ...counts.map((c) => c.count));
-  const lostCount = entered.lost.size;
-  const futureCount = entered.future.size;
+  return m;
+}
+// How far along FUNNEL_PATH a lead got: the furthest of its current stage and
+// every stage in its history. Reaching a step counts as passing all the steps
+// before it, so a lead that went straight from "בטיפול" to "מעוניין" still
+// counts as having reached the meeting, and a lead lost after a meeting still
+// counts for the meeting. That keeps every conversion rate at or below 100%.
+// Creating a lead isn't logged as an event, so every lead starts at "new".
+function reachIndex(lead, history) {
+  const seen = history.get(String(lead.id)) || new Set();
+  let best = 0;
+  [lead.stage, ...seen].forEach((st) => {
+    const i = FUNNEL_PATH.indexOf(String(st || ""));
+    if (i > best) best = i;
+  });
+  return best;
+}
+const everIn = (lead, history, stage) =>
+  lead.stage === stage || (history.get(String(lead.id)) || new Set()).has(stage);
 
-  const steps = [];
-  for (let i = 1; i < counts.length; i++) {
-    const prev = counts[i - 1].count;
-    const cur = counts[i].count;
-    steps.push({
-      from: counts[i - 1].label,
-      to: counts[i].label,
-      rate: prev > 0 ? Math.round((cur / prev) * 100) : null,
-      cur, prev,
-    });
-  }
+// Cohort funnel: the leads created in the chosen period, each counted up to the
+// furthest step it has reached so far (whenever that happened). Counting moves
+// inside the period instead would mix cohorts — a lead created in October and
+// closed in December would show up in December as a close with no lead behind it.
+function FunnelTab({ events, bounds, leads }) {
+  const history = useMemo(() => stagesByLead(events), [events]);
+  const cohort = leads.filter((l) => inRange(parseDMY(l.created_at), bounds));
 
-  if (evs.length === 0) {
+  if (cohort.length === 0) {
     return (
       <div style={styles.card}>
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>משפך והמרות</h3></div>
-        <div style={{ padding: "18px 4px", color: "#64748B", fontSize: 14, lineHeight: 1.9 }}>
-          <p style={{ margin: "0 0 10px" }}>אין עדיין מעברי שלבים בטווח שנבחר.</p>
-          <p style={{ margin: 0 }}>
-            תיעוד המעברים התחיל לפעול היום, ולכן המשפך מתמלא מכאן והלאה. כל שינוי סטטוס
-            שתעשה נרשם עם השלב הקודם, השלב החדש והתאריך. בעוד כמה ימים כבר יהיה כאן מה לנתח.
-          </p>
-        </div>
+        <div style={{ padding: "0 26px 22px", color: "#64748B", fontSize: 14 }}>אין לידים שנוצרו בטווח שנבחר.</div>
       </div>
     );
   }
 
+  const reach = cohort.map((l) => reachIndex(l, history));
+  const counts = FUNNEL_PATH.map((id, i) => ({ ...stageOf(id), id, count: reach.filter((r) => r >= i).length }));
+  const maxCount = Math.max(1, counts[0].count);
+  const steps = [];
+  for (let i = 1; i < counts.length; i++) {
+    const prev = counts[i - 1].count;
+    const cur = counts[i].count;
+    steps.push({ from: counts[i - 1].label, to: counts[i].label, rate: prev > 0 ? Math.round((cur / prev) * 100) : null, cur, prev });
+  }
+  const interestedAt = FUNNEL_PATH.indexOf("interested");
+  const futureLeads = cohort.filter((l) => everIn(l, history, "future"));
+  const futureAdvanced = futureLeads.filter((l) => reachIndex(l, history) >= interestedAt).length;
+  const lostLeads = cohort.filter((l) => l.stage === "lost");
+  const stillOpen = cohort.filter((l) => FUNNEL_STAGES.includes(l.stage)).length;
+  const closedCount = counts[counts.length - 1].count;
+  const overall = Math.round((closedCount / cohort.length) * 100);
+  const rateColor = (r) => (r == null ? "#94A3B8" : r >= 50 ? "#10B981" : r >= 25 ? "#F59E0B" : "#EF4444");
+
+  // Lost reasons for the cohort, most common first; leads with no reason picked
+  // are shown as such rather than dropped, so the total adds up.
+  const reasonCounts = {};
+  lostLeads.forEach((l) => {
+    const r = String(l.lost_reason || "").trim() || "ללא סיבה";
+    reasonCounts[r] = (reasonCounts[r] || 0) + 1;
+  });
+  const reasons = Object.entries(reasonCounts).sort((a, b) => b[1] - a[1]);
+  const maxReason = Math.max(1, ...reasons.map((r) => r[1]));
+
   return (
     <div style={styles.statGrid} className="dash-grid">
       <div style={styles.card}>
-        <div style={styles.cardHead}><h3 style={styles.cardTitle}>לידים שנכנסו לכל שלב</h3></div>
+        <div style={styles.cardHead}>
+          <h3 style={styles.cardTitle}>עד איפה הגיעו הלידים</h3>
+          <div style={styles.convMeta}>מתוך {cohort.length} לידים שנוצרו בתקופה. ליד נספר בכל שלב שהגיע אליו או עבר אותו.</div>
+        </div>
         <div style={{ padding: "8px 4px" }}>
           {counts.map((c) => <Bar key={c.id} label={c.label} count={c.count} max={maxCount} color={c.color} />)}
           <div style={styles.statDivider} />
-          <Bar label="אולי בעתיד" count={futureCount} max={maxCount} color={stageOf("future").color} />
-          <Bar label="לא מעוניין" count={lostCount} max={maxCount} color={stageOf("lost").color} />
+          <Bar label={`עברו ב"${stageOf("future").label}"`} count={futureLeads.length} max={maxCount} color={stageOf("future").color} />
+          <Bar label={stageOf("lost").label} count={lostLeads.length} max={maxCount} color={stageOf("lost").color} />
+          <Bar label="עדיין בתהליך" count={stillOpen} max={maxCount} color="#CBD5E1" />
         </div>
       </div>
       <div style={styles.card}>
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>שיעורי המרה בין שלבים</h3></div>
         <div style={{ padding: "6px 4px" }}>
-          {steps.map((s, i) => (
+          {steps.map((st, i) => (
             <div key={i} style={styles.convRow}>
               <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={styles.convLabel}>{s.from} ← {s.to}</div>
-                <div style={styles.convMeta}>{s.cur} מתוך {s.prev}</div>
+                <div style={styles.convLabel}>{st.from} ← {st.to}</div>
+                <div style={styles.convMeta}>{st.cur} מתוך {st.prev}</div>
               </div>
-              <div style={{ ...styles.convRate, color: s.rate == null ? "#94A3B8" : (s.rate >= 50 ? "#10B981" : s.rate >= 25 ? "#F59E0B" : "#EF4444") }}>
-                {s.rate == null ? "—" : s.rate + "%"}
-              </div>
+              <div style={{ ...styles.convRate, color: rateColor(st.rate) }}>{st.rate == null ? "—" : st.rate + "%"}</div>
             </div>
           ))}
+          {futureLeads.length > 0 && (
+            <div style={styles.convRow}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={styles.convLabel}>{stageOf("future").label} ← {stageOf("interested").label}</div>
+                <div style={styles.convMeta}>{futureAdvanced} מתוך {futureLeads.length}</div>
+              </div>
+              <div style={{ ...styles.convRate, color: rateColor(Math.round((futureAdvanced / futureLeads.length) * 100)) }}>
+                {Math.round((futureAdvanced / futureLeads.length) * 100)}%
+              </div>
+            </div>
+          )}
+          <div style={{ ...styles.convRow, borderBottom: "none" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ ...styles.convLabel, fontWeight: 800 }}>מליד חדש לסגירה</div>
+              <div style={styles.convMeta}>
+                {closedCount} מתוך {cohort.length}
+                {stillOpen > 0 && ` · ${stillOpen} עדיין בתהליך, כך שהאחוזים עוד יכולים לעלות`}
+              </div>
+            </div>
+            <div style={{ ...styles.convRate, color: rateColor(overall) }}>{overall}%</div>
+          </div>
         </div>
       </div>
+      {lostLeads.length > 0 && (
+        <div style={styles.card}>
+          <div style={styles.cardHead}>
+            <h3 style={styles.cardTitle}>למה לידים לא המשיכו</h3>
+            <div style={styles.convMeta}>{lostLeads.length} לידים מהתקופה בשלב "{stageOf("lost").label}"</div>
+          </div>
+          <div style={{ padding: "8px 4px" }}>
+            {reasons.map(([r, n]) => <Bar key={r} label={r} count={n} max={maxReason} color={r === "ללא סיבה" ? "#CBD5E1" : "#94A3B8"} />)}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
-function CampaignsTab({ leads, costs, bounds }) {
+function CampaignsTab({ leads, costs, bounds, events }) {
   const { fx } = useStats();
+  const history = useMemo(() => stagesByLead(events || []), [events]);
 
   const periodLeads = leads.filter((l) => inRange(parseDMY(l.created_at), bounds));
   const periodCosts = costs.filter((c) => inRange(parseDMY(c.spend_date), bounds));
@@ -2452,8 +2526,10 @@ function CampaignsTab({ leads, costs, bounds }) {
     const cs = periodCosts.filter((c) => String(c.campaign || "").trim() === name);
     const totals = sumByCurrency(cs);
     const closed = ls.filter((l) => l.stage === "closed").length;
-    const interested = ls.filter((l) => l.stage === "interested" || l.stage === "closed").length;
-    return { name, leads: ls.length, closed, interested, totals };
+    // Reached "מעוניין" at some point, even if it later closed or dropped out.
+    const interested = ls.filter((l) => reachIndex(l, history) >= FUNNEL_PATH.indexOf("interested")).length;
+    const unreachable = ls.filter((l) => l.stage === "lost" && String(l.lost_reason || "").trim() === UNREACHABLE_REASON).length;
+    return { name, leads: ls.length, closed, interested, unreachable, totals };
   }).sort((a, b) => b.leads - a.leads);
 
   const maxLeads = Math.max(1, ...rows.map((r) => r.leads));
@@ -2490,6 +2566,7 @@ function CampaignsTab({ leads, costs, bounds }) {
                   <th style={styles.th}>לידים</th>
                   <th style={styles.th}>מעוניינים</th>
                   <th style={styles.th}>סגרו</th>
+                  <th style={styles.th} title={UNREACHABLE_REASON}>לא עונים</th>
                   <th style={styles.th}>עלות</th>
                   <th style={styles.th}>עלות לליד</th>
                   <th style={styles.th}>עלות לסגירה</th>
@@ -2502,6 +2579,7 @@ function CampaignsTab({ leads, costs, bounds }) {
                     <td style={styles.td}>{r.leads}</td>
                     <td style={styles.td}>{r.interested}</td>
                     <td style={styles.td}>{r.closed}</td>
+                    <td style={styles.td}>{r.unreachable || "—"}</td>
                     <td style={styles.td} title={fxBreakdown(r.totals)}>{totalText(r.totals)}</td>
                     <td style={styles.td}>{perLead(r.totals, r.leads)}</td>
                     <td style={styles.td}>{perLead(r.totals, r.closed)}</td>
@@ -2583,9 +2661,9 @@ function Analytics({ stats, leads, allLeads, onOpen, onFilterClick, session, fla
               <button style={styles.retryBtn} onClick={load}>נסה שוב</button>
             </div>
           )}
-          {(state === "ready" || state === "idle") && tab === "funnel" && <FunnelTab events={events} bounds={bounds} leads={leads} />}
+          {(state === "ready" || state === "idle") && tab === "funnel" && <FunnelTab events={events} bounds={bounds} leads={allLeads} />}
           {(state === "ready" || state === "idle") && tab === "campaigns" && (
-            <CampaignsTab leads={allLeads} costs={costs} bounds={bounds} />
+            <CampaignsTab leads={allLeads} costs={costs} bounds={bounds} events={events} />
           )}
         </>
       )}
@@ -5431,7 +5509,7 @@ const styles = {
   cancelBtn: { padding: "13px 20px", borderRadius: 11, background: "#F1F5F9", color: KAPPA.graphite, border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 6 },
   editBtn: { display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 13px", borderRadius: 9, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: "none", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   reasonBox: { background: "#F8FAFC", borderRadius: 12, padding: "15px 16px", marginBottom: 18 },
-  reasonBtns: { display: "flex", gap: 8, marginTop: 4 },
+  reasonBtns: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 },
   reasonBtn: { border: "none", borderRadius: 9, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
   toast: { position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", color: "#fff", padding: "12px 20px", borderRadius: 11, fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, zIndex: 200, boxShadow: "0 8px 24px rgba(0,0,0,0.2)", animation: "toastIn .2s ease" },
 };
