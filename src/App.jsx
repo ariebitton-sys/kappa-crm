@@ -155,7 +155,10 @@ const STAGES = [
   { id: "new",        label: "חדש",            color: "#6366F1", soft: "#EEF0FF" },
   { id: "contact",    label: "בטיפול",         color: "#0EA5E9", soft: "#E6F6FE" },
   { id: "meeting",    label: "נקבעה פגישה",    color: "#8B5CF6", soft: "#F1EBFE" },
-  { id: "future",     label: "אולי בעתיד",     color: "#F59E0B", soft: "#FEF4E2" },
+  // "future" = had the meeting, hasn't decided yet, needs follow-up. Every lead
+  // here carries a next-call date (asked for on the way in); cold ones get a
+  // date far ahead and sink to the bottom of the column.
+  { id: "future",     label: "מתלבט",          color: "#F59E0B", soft: "#FEF4E2" },
   { id: "interested", label: "מעוניין להשקיע", color: "#10B981", soft: "#E6F8F1" },
   // "closed" gets its own green (the old teal was a near-match for the brand
   // colour) and both terminal stages are muted, so board contrast goes to the
@@ -480,7 +483,10 @@ const daysInStage = (lead) => {
   if (!d) return null;
   return Math.max(0, Math.round((startOfToday() - d) / 86400000));
 };
-const isStuck = (lead) => FUNNEL_STAGES.includes(lead.stage) && (daysInStage(lead) || 0) >= STAGE_AGE_LIMIT;
+// "מתלבט" is left out: a lead there may wait months by design, and what needs
+// attention is its follow-up date (red when due), not its time in the stage.
+const STUCK_STAGES = FUNNEL_STAGES.filter((st) => st !== "future");
+const isStuck = (lead) => STUCK_STAGES.includes(lead.stage) && (daysInStage(lead) || 0) >= STAGE_AGE_LIMIT;
 // dd/mm/yyyy comparison
 const isDue = (d) => {
   if (!d) return false;
@@ -539,6 +545,7 @@ export default function App() {
   const [dragId, setDragId] = useState(null);
   const [toast, setToast] = useState(null);
   const [journeyPrompt, setJourneyPrompt] = useState(null); // { id, resumeStage } pending move into "interested"
+  const [followPrompt, setFollowPrompt] = useState(null); // { id, date } pending move into "future" (מתלבט)
   const [confirmDelete, setConfirmDelete] = useState(null); // lead pending permanent deletion
   const [binOpen, setBinOpen] = useState(false); // recycle bin of deleted leads
 
@@ -955,6 +962,13 @@ export default function App() {
   const moveLead = async (id, stage) => {
     const lead = leads.find((l) => l.id === id);
     if (!lead || lead.stage === stage) return;
+    // Moving into "מתלבט" always asks when to follow up, pre-filled with the
+    // lead's next call if one is already set in the future.
+    if (stage === "future") {
+      const cur = parseDMY(lead.next_call);
+      setFollowPrompt({ id, date: cur && cur >= startOfToday() ? lead.next_call : "" });
+      return;
+    }
     // Re-entering "interested" with an existing journey in progress →
     // ask whether to resume from the last stage or restart from scratch.
     const priorStage = Number(lead.journey_stage) || 0;
@@ -1036,12 +1050,31 @@ export default function App() {
       } else {
         // A mis-drop on the board is the easiest mistake to make here, so the
         // confirmation doubles as a one-click way back.
-        flash("הסטטוס עודכן", "ok", fromStage && fromStage !== stage
-          ? { label: "בטל", run: () => commitMove(id, fromStage, {}) } : null);
+        if (!opts.quiet) {
+          flash("הסטטוס עודכן", "ok", fromStage && fromStage !== stage
+            ? { label: "בטל", run: () => commitMove(id, fromStage, {}) } : null);
+        }
       }
+      return true;
     } catch {
       setLeads(prev); flash("העדכון נכשל — הסטטוס שוחזר", "err");
+      return false;
     }
+  };
+
+  // Move into "מתלבט" with its follow-up date. The stage move goes first (it
+  // logs the Events row); the date is then saved through updateLead, which
+  // also creates or moves the lead's call task.
+  const confirmFollowUp = async (date) => {
+    const fp = followPrompt;
+    setFollowPrompt(null);
+    if (!fp || !parseDMY(date)) return;
+    const lead = leads.find((l) => l.id === fp.id);
+    if (!lead) return;
+    const ok = await commitMove(fp.id, "future", { quiet: true });
+    if (!ok) return;
+    await updateLead({ ...lead, stage: "future", stage_since: todayStr(), next_call: date },
+      { message: `הליד עבר ל"${stageOf("future").label}" · פולו-אפ ב-${date}` });
   };
 
   // Who an automatically created call task belongs to — the same default the
@@ -1454,6 +1487,14 @@ export default function App() {
             <button style={styles.confirmCancel} onClick={() => setJourneyPrompt(null)}>ביטול</button>
           </div>
         </div>
+      )}
+      {followPrompt && (
+        <FollowUpPrompt
+          lead={leads.find((l) => l.id === followPrompt.id)}
+          initial={followPrompt.date}
+          onCancel={() => setFollowPrompt(null)}
+          onConfirm={confirmFollowUp}
+        />
       )}
       {confirmDelete && (
         <DeleteConfirm lead={confirmDelete} onCancel={() => setConfirmDelete(null)} onConfirm={deleteLead} />
@@ -2416,8 +2457,30 @@ function FunnelTab({ events, bounds, leads }) {
     );
   }
 
-  const reach = cohort.map((l) => reachIndex(l, history));
-  const counts = FUNNEL_PATH.map((id, i) => ({ ...stageOf(id), id, count: reach.filter((r) => r >= i).length }));
+  const interestedAt = FUNNEL_PATH.indexOf("interested");
+  const meetingAt = FUNNEL_PATH.indexOf("meeting");
+  const rows = cohort.map((l) => {
+    const r = reachIndex(l, history);
+    const fut = everIn(l, history, "future");
+    // Moving on to "מתלבט" or past it means the meeting took place; "מתלבט"
+    // also implies one was set, even if the card skipped "נקבעה פגישה". A lead
+    // that said no right after its meeting goes straight to "לא מעוניין", so a
+    // lost lead whose meeting date has passed counts as held too. Leads still
+    // sitting in "נקבעה פגישה" past their date don't (no-show or not updated).
+    const met = r >= meetingAt || fut;
+    const md = parseDMY(l.meeting_date);
+    const lostAfterMeeting = l.stage === "lost" && met && !!md && md < startOfToday();
+    return { r, met, held: fut || r >= interestedAt || lostAfterMeeting };
+  });
+  const funnelSteps = [
+    { ...stageOf("new"), id: "new", count: rows.length },
+    { ...stageOf("contact"), id: "contact", count: rows.filter((x) => x.r >= 1 || x.met).length },
+    { ...stageOf("meeting"), id: "meeting", count: rows.filter((x) => x.met).length },
+    { id: "held", label: "פגישה התקיימה", color: "#6D28D9", count: rows.filter((x) => x.held).length },
+    { ...stageOf("interested"), id: "interested", count: rows.filter((x) => x.r >= interestedAt).length },
+    { ...stageOf("closed"), id: "closed", count: rows.filter((x) => x.r >= FUNNEL_PATH.indexOf("closed")).length },
+  ];
+  const counts = funnelSteps;
   const maxCount = Math.max(1, counts[0].count);
   const steps = [];
   for (let i = 1; i < counts.length; i++) {
@@ -2425,7 +2488,6 @@ function FunnelTab({ events, bounds, leads }) {
     const cur = counts[i].count;
     steps.push({ from: counts[i - 1].label, to: counts[i].label, rate: prev > 0 ? Math.round((cur / prev) * 100) : null, cur, prev });
   }
-  const interestedAt = FUNNEL_PATH.indexOf("interested");
   const futureLeads = cohort.filter((l) => everIn(l, history, "future"));
   const futureAdvanced = futureLeads.filter((l) => reachIndex(l, history) >= interestedAt).length;
   const lostLeads = cohort.filter((l) => l.stage === "lost");
@@ -2994,6 +3056,14 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
     return next;
   });
   // Newest lead first (LIFO) by created_at; falls back to id order.
+  // "מתלבט": nearest follow-up first, so the column reads as a to-call list and
+  // cold leads (follow-up a year out) sit at the bottom. A lead with no date
+  // goes to the top — it is the one that needs a follow-up set.
+  const sortByFollowUp = (arr) => [...arr].sort((a, b) => {
+    const da = parseDMY(a.next_call), db = parseDMY(b.next_call);
+    if (!da || !db) return (da ? 1 : 0) - (db ? 1 : 0);
+    return da - db;
+  });
   const sortLifo = (arr) => [...arr].sort((a, b) => {
     const da = parseDMY(a.created_at), db = parseDMY(b.created_at);
     if (da && db && da - db !== 0) return db - da;
@@ -3084,7 +3154,8 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
       {mode === "kanban" ? (
         <div style={{ ...styles.board, ...(fit ? styles.boardFit : {}) }}>
           {STAGES.map((stage) => {
-            const all = sortLifo(leads.filter((l) => l.stage === stage.id));
+            const inStage = leads.filter((l) => l.stage === stage.id);
+            const all = stage.id === "future" ? sortByFollowUp(inStage) : sortLifo(inStage);
             const sum = all.reduce((s, l) => s + (Number(l.amount) || 0), 0);
             const isOpen = !!expanded[stage.id];
             const items = isOpen ? all : all.slice(0, COLLAPSED_LIMIT);
@@ -3296,6 +3367,7 @@ function LeadCard({ lead, stage, onClick, onPointerDown, dragging, isMobile, onS
         {!compact && lead.track && <span style={styles.leadTag}>{lead.track}</span>}
         {lead.stage === "lost" && lead.lost_reason && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{lead.lost_reason}</span>}
         {stuck && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{compact ? `${age} ימ׳` : `${age} ימים בשלב`}</span>}
+        {lead.stage === "future" && !parseDMY(lead.next_call) && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{compact ? "אין מועד" : "חסר מועד פולו-אפ"}</span>}
       </div>
       <div style={{ ...styles.leadFoot, ...(compact ? styles.leadFootFit : {}) }}>
         <span style={{ ...styles.leadCampaign, ...(compact ? styles.ellipsis : {}) }}>{lead.campaign}</span>
@@ -4676,6 +4748,64 @@ function SummaryNotes({ lead, onSave }) {
   );
 }
 
+// Asked when a lead moves into "מתלבט": when to follow up. Quick picks cover
+// the usual answers; "בעוד שנה" is the way to park a cold lead, which then
+// sinks to the bottom of the column (it is sorted by follow-up date).
+const FOLLOW_UP_PICKS = [
+  { label: "בעוד שבוע", days: 7 },
+  { label: "בעוד שבועיים", days: 14 },
+  { label: "בעוד חודש", months: 1 },
+  { label: "בעוד 3 חודשים", months: 3 },
+  { label: "בעוד שנה", months: 12 },
+];
+function followUpDate(pick) {
+  const d = startOfToday();
+  if (pick.days) d.setDate(d.getDate() + pick.days);
+  if (pick.months) d.setMonth(d.getMonth() + pick.months);
+  return fmtDMY(d);
+}
+function FollowUpPrompt({ lead, initial, onCancel, onConfirm }) {
+  const [date, setDate] = useState(initial || "");
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onCancel(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  if (!lead) return null;
+  const ok = !!parseDMY(date) && parseDMY(date) >= startOfToday();
+  return (
+    <div style={styles.confirmOverlay} onClick={onCancel}>
+      <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.confirmIcon}><CalendarClock size={24} color={stageOf("future").color} /></div>
+        <h3 style={styles.confirmTitle}>מתי לחזור ל{lead.name ? `-${lead.name}` : "ליד"}?</h3>
+        <p style={styles.confirmText}>
+          ליד ב"{stageOf("future").label}" צריך מועד פולו-אפ. ליד קר אפשר לקבוע בעוד שנה, והוא יירד לתחתית העמודה.
+        </p>
+        <div style={styles.followPicks}>
+          {FOLLOW_UP_PICKS.map((pk) => {
+            const v = followUpDate(pk);
+            const on = v === date;
+            return (
+              <button key={pk.label} type="button" onClick={() => setDate(v)}
+                style={{ ...styles.followPick, ...(on ? styles.followPickOn : {}) }}>{pk.label}</button>
+            );
+          })}
+        </div>
+        <input type="date" style={{ ...styles.input, minHeight: 44, marginTop: 10 }}
+          value={dmyToISO(date)} min={dmyToISO(todayStr())}
+          onChange={(e) => setDate(isoToDMY(e.target.value))} aria-label="מועד פולו-אפ" />
+        <div style={{ ...styles.confirmBtns, marginTop: 16 }}>
+          <button style={{ ...styles.confirmPrimary, opacity: ok ? 1 : 0.5, cursor: ok ? "pointer" : "not-allowed" }}
+            disabled={!ok} onClick={() => onConfirm(date)}>
+            {ok ? `העבר ל"${stageOf("future").label}" · ${date}` : "בחר מועד"}
+          </button>
+        </div>
+        <button style={styles.confirmCancel} onClick={onCancel}>ביטול</button>
+      </div>
+    </div>
+  );
+}
+
 // "שליחת חומר שיווקי" — emails the lead the Kappa deck plus links to the site
 // and Captain Kappa, from ofer@kappainv.com (n8n: Kappa CRM - Marketing Email).
 // The workflow looks the address up in the Leads sheet by id and records
@@ -4897,7 +5027,9 @@ function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
       (name.length > 2 && normText(l.name) === name)
     ).slice(0, 3);
   }, [leads, f.phone, f.email, f.name]);
-  const valid = f.name.trim().length > 0 && emailOk && phoneOk;
+  // A lead created straight into "מתלבט" needs its follow-up date, as on a move.
+  const followUpOk = f.stage !== "future" || !!parseDMY(f.next_call);
+  const valid = f.name.trim().length > 0 && emailOk && phoneOk && followUpOk;
   const submit = async () => {
     setSaving(true);
     // Same cleanup/aggregation as the lead editor, so a lead created here
@@ -4958,7 +5090,7 @@ function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
                 {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
               </select>
             </Field>
-            <DateField label="מועד שיחה הבאה" value={f.next_call} onChange={(v) => set("next_call", v)} />
+            <DateField label={f.stage === "future" ? "מועד פולו-אפ *" : "מועד שיחה הבאה"} value={f.next_call} onChange={(v) => set("next_call", v)} />
           </div>
           <div style={styles.fieldRow}>
             <DateField label="מועד פגישה" value={f.meeting_date} onChange={(v) => set("meeting_date", v)} />
@@ -5478,6 +5610,9 @@ const styles = {
   meetingLinkOpen: { display: "inline-flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, textDecoration: "none" },
   aiSummaryError: { color: "#EF4444", fontSize: 12.5, marginTop: 8, fontWeight: 600 },
   marketingWrap: { marginTop: -8, marginBottom: 20 },
+  followPicks: { display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 4 },
+  followPick: { border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.graphite, borderRadius: 9, padding: "8px 13px", fontSize: 13.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
+  followPickOn: { background: "#FEF4E2", borderColor: "#F59E0B", color: "#B45309" },
   marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "11px", borderRadius: 10, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 14, fontWeight: 700, fontFamily: FONT },
   marketingBtnSent: { background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}` },
   marketingHint: { color: "#94A3B8", fontSize: 12.5, marginTop: 6, textAlign: "center" },
