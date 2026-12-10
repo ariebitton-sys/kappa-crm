@@ -4111,6 +4111,127 @@ function InvestmentsEditor({ rows, onChange }) {
   );
 }
 
+// Investment split, edited in place in the lead card. Changes are held until
+// "שמור מסלולים" because a split is usually typed across several fields; the
+// drawer asks before closing while there are unsaved changes.
+function InvestmentsInline({ lead, onSave, onDirty }) {
+  const saved = parseInvestments(lead);
+  const savedKey = JSON.stringify(saved);
+  const [rows, setRows] = useState(saved);
+  const [saving, setSaving] = useState(false);
+  const dirty = JSON.stringify(rows) !== savedKey;
+  // Pick up a change saved elsewhere (or the 30-second refresh) — but never
+  // while the user is in the middle of editing.
+  useEffect(() => { if (!dirty) setRows(JSON.parse(savedKey)); }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { if (onDirty) onDirty(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const save = async () => {
+    if (saving) return;
+    setSaving(true);
+    const clean = rows.filter((r) => r.track && (Number(r.amount) || 0) > 0).map((r) => {
+      const o = { track: r.track, amount: Number(r.amount) || 0 };
+      if (isCompoundEligible(r.track)) o.compound = !!r.compound;
+      return o;
+    });
+    const next = {
+      ...lead,
+      investments: JSON.stringify(clean),
+      amount: investmentsTotal(clean),      // aggregate total keeps KPIs/Kanban working
+      track: investmentsTracksLabel(clean), // comma-joined tracks for legacy display
+    };
+    try {
+      await onSave(next);
+      setRows(parseInvestments(next));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div style={{ marginBottom: 18 }}>
+      <InvestmentsEditor rows={rows} onChange={setRows} />
+      {dirty && (
+        <div style={{ display: "flex", gap: 10 }}>
+          <button style={{ ...styles.saveBtn, flex: 1, opacity: saving ? 0.5 : 1 }} disabled={saving} onClick={save}>
+            {saving ? "שומר…" : "שמור מסלולים"}
+          </button>
+          <button style={styles.cancelBtn} disabled={saving} onClick={() => setRows(JSON.parse(savedKey))}>ביטול</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Phone / email pill in the lead card. The pill still calls or opens a draft;
+// the small pencil on it edits the value in place (Enter or clicking away
+// saves, Esc cancels). An invalid value isn't saved and says why.
+function ContactPill({ kind, value, href, external, canEdit, onCommit }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value || "");
+  const [err, setErr] = useState("");
+  const inputRef = useRef(null);
+  const cancelled = useRef(false);
+  useEffect(() => { if (editing && inputRef.current) { inputRef.current.focus(); inputRef.current.select(); } }, [editing]);
+  useEffect(() => {
+    if (!err) return undefined;
+    const t = setTimeout(() => setErr(""), 5000);
+    return () => clearTimeout(t);
+  }, [err]);
+  const isPhone = kind === "phone";
+  const Icon = isPhone ? Phone : Mail;
+  const label = isPhone ? "טלפון" : "מייל";
+  const problemOf = (v) => {
+    if (!v) return "";
+    if (isPhone) return normPhone(v).length >= 9 ? "" : "מספר הטלפון לא תקין, לא נשמר";
+    return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v) ? "" : "כתובת המייל לא תקינה, לא נשמרה";
+  };
+  const open = () => { setDraft(value || ""); setErr(""); setEditing(true); };
+
+  if (editing) {
+    return (
+      <div style={styles.contactCell}>
+        <input ref={inputRef} dir="ltr" type={isPhone ? "tel" : "email"} placeholder={label}
+          style={styles.contactInput} value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelled.current = true; e.currentTarget.blur(); }
+          }}
+          onBlur={() => {
+            setEditing(false);
+            if (cancelled.current) { cancelled.current = false; return; }
+            const v = draft.trim();
+            const problem = problemOf(v);
+            if (problem) { setErr(problem); return; }
+            if (v !== String(value || "").trim()) onCommit(v);
+          }} />
+      </div>
+    );
+  }
+  if (!value) {
+    if (!canEdit) return null;
+    return (
+      <div style={styles.contactCell}>
+        <button type="button" style={styles.contactAdd} onClick={open}><Icon size={16} /> הוספת {label}</button>
+        {err && <div style={styles.contactErr}>{err}</div>}
+      </div>
+    );
+  }
+  return (
+    <div style={styles.contactCell}>
+      <a href={href} style={{ ...styles.contactBtn, ...(canEdit ? { paddingLeft: 34 } : {}) }}
+        {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+        <Icon size={16} />{value}
+      </a>
+      {canEdit && (
+        <button type="button" style={styles.contactEditBtn} onClick={open} title={`עריכת ${label}`} aria-label={`עריכת ${label}`}>
+          <Pencil size={13} />
+        </button>
+      )}
+      {err && <div style={styles.contactErr}>{err}</div>}
+    </div>
+  );
+}
+
 // Read-only display of a lead's investment tracks, amounts, and payout mode.
 function InvestmentsView({ lead }) {
   const rows = parseInvestments(lead);
@@ -4189,12 +4310,11 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
   // viewer (and anyone not on the roster) reads but does not write; deleting is
   // an admin action, per the role descriptions in ROLES.
   const { canEdit, isAdmin } = useUsers();
-  const [editing, setEditing] = useState(false);
   const [maximized, setMaximized] = useState(false);
-  const [f, setF] = useState(() => withDisplayPhone(lead));
-  const [invRows, setInvRows] = useState(() => parseInvestments(lead));
-  const [saving, setSaving] = useState(false);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  // Every field saves in place, so the only work a stray click could lose is a
+  // half-typed investment split; closing asks first in that case.
+  const [invDirty, setInvDirty] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
   const drawerStyle = { ...styles.drawer, ...(maximized ? styles.drawerMax : {}) };
   const drawerClass = `lead-drawer${maximized ? " lead-drawer-max" : ""}`;
   const MaximizeBtn = () => (!isMobile ? (
@@ -4205,147 +4325,31 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
   const st = stageOf(lead.stage);
   const isInterested = lead.stage === "interested";
   const isLost = lead.stage === "lost";
-  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const requestClose = () => { if (invDirty) setConfirmClose(true); else onClose(); };
 
-  // True once anything in the edit form differs from the stored lead — used to
-  // guard against losing work on a stray click outside the drawer or an Esc.
-  const dirty = useMemo(
-    () => JSON.stringify(f) !== JSON.stringify(withDisplayPhone(lead)) ||
-          JSON.stringify(invRows) !== JSON.stringify(parseInvestments(lead)),
-    [f, invRows, lead]
-  );
-
-  const startEdit = () => { setF(withDisplayPhone(lead)); setInvRows(parseInvestments(lead)); setEditing(true); };
-  const cancel = () => { setConfirmDiscard(false); setEditing(false); setF(withDisplayPhone(lead)); setInvRows(parseInvestments(lead)); };
-  const requestCancel = () => { if (dirty) setConfirmDiscard(true); else cancel(); };
-
-  // Esc closes the drawer / leaves edit mode (with the same discard guard).
+  // Esc closes the drawer (with the same unsaved-investments guard).
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== "Escape") return;
-      if (confirmDiscard) { setConfirmDiscard(false); return; }
-      if (editing) requestCancel(); else onClose();
+      if (confirmClose) { setConfirmClose(false); return; }
+      requestClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  const save = async () => {
-    setSaving(true);
-    // Clean the investment rows (drop empty ones) and derive the aggregate fields
-    const clean = invRows.filter((r) => r.track && (Number(r.amount) || 0) > 0).map((r) => {
-      const o = { track: r.track, amount: Number(r.amount) || 0 };
-      if (isCompoundEligible(r.track)) o.compound = !!r.compound;
-      return o;
-    });
-    const payload = {
-      ...f,
-      investments: JSON.stringify(clean),
-      amount: investmentsTotal(clean),      // aggregate total keeps KPIs/Kanban working
-      track: investmentsTracksLabel(clean), // comma-joined tracks for legacy display
-    };
-    await onSave(payload);
-    setSaving(false);
-    setEditing(false);
-  };
+  const saveField = (patch) => onSave({ ...lead, ...patch });
   const saveReason = (reason) => onSave({ ...lead, lost_reason: reason });
-
-  // ---------- EDIT MODE ----------
-  if (editing) {
-    return (
-      <div style={styles.overlay} onClick={requestCancel}>
-        <div style={drawerStyle} className={drawerClass} role="dialog" aria-modal="true" aria-label="עריכת ליד" onClick={(e) => e.stopPropagation()}>
-          <div style={styles.drawerHead}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button style={styles.iconBtn} onClick={requestCancel} aria-label="סגור"><X size={20} /></button>
-              <MaximizeBtn />
-            </div>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: KAPPA.ink }}>עריכת ליד</h3>
-          </div>
-          <div style={{ ...styles.drawerBody, ...(maximized ? { padding: "28px 48px" } : {}) }} className="drawer-body">
-            {maximized ? (
-              <div className="drawer-grid-2col">
-                <div>
-                  <Field label="שם מלא"><input style={styles.input} value={f.name || ""} onChange={(e) => set("name", e.target.value)} /></Field>
-                  <div style={styles.fieldRow}>
-                    <Field label="טלפון"><input style={styles.input} value={f.phone || ""} onChange={(e) => set("phone", e.target.value)} dir="ltr" /></Field>
-                    <Field label="אימייל"><input style={styles.input} value={f.email || ""} onChange={(e) => set("email", e.target.value)} dir="ltr" /></Field>
-                  </div>
-                  <div style={styles.fieldRow}>
-                    <CampaignField value={f.campaign} onChange={(v) => set("campaign", v)} />
-                    <Field label="גורם מפנה"><input style={styles.input} value={f.referrer || ""} onChange={(e) => set("referrer", e.target.value)} /></Field>
-                  </div>
-                  <OwnerField value={f.owner || ""} owners={owners} onChange={(v) => set("owner", v)} />
-                  <InvestmentsEditor rows={invRows} onChange={setInvRows} />
-                </div>
-                <div>
-                  <div style={styles.fieldRow}>
-                    <DateField label="מועד פגישה" value={f.meeting_date || ""} onChange={(v) => set("meeting_date", v)} />
-                    <DateField label="קשר אחרון" value={f.last_contact || ""} onChange={(v) => set("last_contact", v)} />
-                  </div>
-                  <DateField label="מועד שיחה הבאה" value={f.next_call || ""} onChange={(v) => set("next_call", v)} />
-                  <Field label="סיכום שיחה והערות"><textarea style={{ ...styles.input, minHeight: 160, resize: "vertical" }} value={f.summary || ""} onChange={(e) => set("summary", e.target.value)} /></Field>
-                  <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
-                    <button style={{ ...styles.saveBtn, flex: 1, opacity: saving ? 0.5 : 1 }} disabled={saving} onClick={save}>{saving ? "שומר…" : "שמור שינויים"}</button>
-                    <button style={styles.cancelBtn} onClick={cancel}>ביטול</button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <>
-                <Field label="שם מלא"><input style={styles.input} value={f.name || ""} onChange={(e) => set("name", e.target.value)} /></Field>
-                <div style={styles.fieldRow}>
-                  <Field label="טלפון"><input style={styles.input} value={f.phone || ""} onChange={(e) => set("phone", e.target.value)} dir="ltr" /></Field>
-                  <Field label="אימייל"><input style={styles.input} value={f.email || ""} onChange={(e) => set("email", e.target.value)} dir="ltr" /></Field>
-                </div>
-                <div style={styles.fieldRow}>
-                  <CampaignField value={f.campaign} onChange={(v) => set("campaign", v)} />
-                  <Field label="גורם מפנה"><input style={styles.input} value={f.referrer || ""} onChange={(e) => set("referrer", e.target.value)} /></Field>
-                </div>
-                <OwnerField value={f.owner || ""} owners={owners} onChange={(v) => set("owner", v)} />
-                <InvestmentsEditor rows={invRows} onChange={setInvRows} />
-                <div style={styles.fieldRow}>
-                  <DateField label="מועד פגישה" value={f.meeting_date || ""} onChange={(v) => set("meeting_date", v)} />
-                  <DateField label="קשר אחרון" value={f.last_contact || ""} onChange={(v) => set("last_contact", v)} />
-                </div>
-                <DateField label="מועד שיחה הבאה" value={f.next_call || ""} onChange={(v) => set("next_call", v)} />
-                <Field label="סיכום שיחה והערות"><textarea style={{ ...styles.input, minHeight: 100, resize: "vertical" }} value={f.summary || ""} onChange={(e) => set("summary", e.target.value)} /></Field>
-                <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
-                  <button style={{ ...styles.saveBtn, flex: 1, opacity: saving ? 0.5 : 1 }} disabled={saving} onClick={save}>{saving ? "שומר…" : "שמור שינויים"}</button>
-                  <button style={styles.cancelBtn} onClick={cancel}>ביטול</button>
-                </div>
-              </>
-            )}
-          </div>
-          {confirmDiscard && (
-            <div style={styles.confirmOverlay} onClick={(e) => { e.stopPropagation(); setConfirmDiscard(false); }}>
-              <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-                <div style={{ ...styles.confirmIcon, background: "#FEF3C7" }}><AlertCircle size={26} color="#F59E0B" /></div>
-                <h3 style={styles.confirmTitle}>לצאת בלי לשמור?</h3>
-                <p style={styles.confirmText}>יש שינויים שלא נשמרו בכרטיס הליד. אם תצא עכשיו הם יאבדו.</p>
-                <div style={styles.confirmBtns}>
-                  <button style={styles.confirmPrimary} onClick={() => { setConfirmDiscard(false); save(); }}>שמור וסגור</button>
-                  <button style={{ ...styles.confirmSecondary, color: "#EF4444" }} onClick={cancel}>צא בלי לשמור</button>
-                </div>
-                <button style={styles.confirmCancel} onClick={() => setConfirmDiscard(false)}>המשך לערוך</button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
 
   // ---------- VIEW MODE ----------
   return (
-    <div style={styles.overlay} onClick={onClose}>
+    <div style={styles.overlay} onClick={requestClose}>
       <div style={drawerStyle} className={drawerClass} role="dialog" aria-modal="true" aria-label={`כרטיס ליד — ${lead.name}`} onClick={(e) => e.stopPropagation()}>
         <div style={styles.drawerHead}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button style={styles.iconBtn} onClick={onClose} aria-label="סגור"><X size={20} /></button>
+            <button style={styles.iconBtn} onClick={requestClose} aria-label="סגור"><X size={20} /></button>
             <MaximizeBtn />
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {canEdit && <button style={styles.editBtn} onClick={startEdit}><Pencil size={15} /> עריכה</button>}
             <div style={{ ...styles.chip, background: st.soft, color: st.color }}>{st.label}</div>
           </div>
         </div>
@@ -4354,18 +4358,26 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
             const topBlock = (
               <div style={styles.drawerTop}>
                 <div style={{ ...styles.avatarLg, background: st.soft, color: st.color }}>{initials(lead.name)}</div>
-                <h2 style={styles.drawerName}>{lead.name}</h2>
+                {canEdit ? (
+                  <h2 style={styles.drawerName}>
+                    <InlineText value={lead.name} placeholder="שם הליד" inputStyle={styles.drawerNameInput}
+                      onCommit={(v) => { if (v && v !== lead.name) saveField({ name: v }); }} />
+                  </h2>
+                ) : <h2 style={styles.drawerName}>{lead.name}</h2>}
+                {/* The referrer is edited in the campaign cell below ("מפנה"). */}
                 {lead.referrer && <div style={styles.drawerRef}>הופנה ע"י {lead.referrer}</div>}
               </div>
             );
             const contactBlock = (
               <div style={styles.contactRow}>
-                {lead.phone && <a href={`tel:${fmtPhone(lead.phone)}`} style={styles.contactBtn}><Phone size={16} />{fmtPhone(lead.phone)}</a>}
-                {lead.email && (
-                  isMobile
-                    ? <a href={`mailto:${lead.email}`} style={styles.contactBtn}><Mail size={16} />{lead.email}</a>
-                    : <a href={`https://mail.google.com/mail/u/arie@kappainv.com/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}`} target="_blank" rel="noopener noreferrer" style={styles.contactBtn}><Mail size={16} />{lead.email}</a>
-                )}
+                <ContactPill kind="phone" value={lead.phone ? fmtPhone(lead.phone) : ""} canEdit={canEdit}
+                  href={lead.phone ? `tel:${fmtPhone(lead.phone)}` : ""}
+                  onCommit={(v) => saveField({ phone: v })} />
+                <ContactPill kind="email" value={lead.email || ""} canEdit={canEdit}
+                  href={!lead.email ? "" : isMobile ? `mailto:${lead.email}`
+                    : `https://mail.google.com/mail/u/arie@kappainv.com/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}`}
+                  external={!isMobile}
+                  onCommit={(v) => saveField({ email: v })} />
               </div>
             );
             const marketingBlock = <MarketingEmailButton lead={lead} session={session} canEdit={canEdit} onSave={onSave} />;
@@ -4396,7 +4408,10 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
                 </div>
               </div>
             );
-            const notesBlock = <SummaryNotes lead={lead} onSave={onSave} />;
+            const notesBlock = <SummaryNotes lead={lead} onSave={onSave} canEdit={canEdit} />;
+            const investBlock = canEdit
+              ? <InvestmentsInline lead={lead} onSave={onSave} onDirty={setInvDirty} />
+              : <InvestmentsView lead={lead} />;
             const historyBlock = <StageHistory lead={lead} />;
             const tasksBlock = <TasksBlock lead={lead} owners={owners} session={session} onSaveTasks={onSaveTasks} onNotify={onNotify} />;
             const meetingBlock = <MeetingAISummary lead={lead} onSave={onSave} />;
@@ -4436,7 +4451,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
               <div className="drawer-grid-2col">
                 <div>
                   {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
-                  <InvestmentsView lead={lead} />
+                  {investBlock}
                   {notesBlock}
                 </div>
                 <div>
@@ -4450,7 +4465,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
             ) : (
               <>
                 {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
-                <InvestmentsView lead={lead} />
+                {investBlock}
                 {notesBlock}
                 {tasksBlock}
                 {meetingBlock}
@@ -4461,6 +4476,19 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
             );
           })()}
         </div>
+        {confirmClose && (
+          <div style={styles.confirmOverlay} onClick={(e) => { e.stopPropagation(); setConfirmClose(false); }}>
+            <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
+              <div style={{ ...styles.confirmIcon, background: "#FEF3C7" }}><AlertCircle size={26} color="#F59E0B" /></div>
+              <h3 style={styles.confirmTitle}>לצאת בלי לשמור?</h3>
+              <p style={styles.confirmText}>יש שינויים במסלולי ההשקעה שלא נשמרו. אם תצא עכשיו הם יאבדו.</p>
+              <div style={styles.confirmBtns}>
+                <button style={{ ...styles.confirmSecondary, color: "#EF4444" }} onClick={() => { setConfirmClose(false); setInvDirty(false); onClose(); }}>צא בלי לשמור</button>
+              </div>
+              <button style={styles.confirmCancel} onClick={() => setConfirmClose(false)}>המשך לערוך</button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -4557,7 +4585,7 @@ function LeadCampaignDetail({ lead, canEdit, onSave }) {
 
 // Click-to-edit text: plain text until clicked, then a small input that saves
 // on Enter or when focus leaves, and drops the change on Esc.
-function InlineText({ value, placeholder = "—", onCommit, onCancel, startOpen }) {
+function InlineText({ value, placeholder = "—", onCommit, onCancel, startOpen, inputStyle }) {
   const [editing, setEditing] = useState(!!startOpen);
   const [draft, setDraft] = useState(value || "");
   const inputRef = useRef(null);
@@ -4566,7 +4594,7 @@ function InlineText({ value, placeholder = "—", onCommit, onCancel, startOpen 
   useEffect(() => { if (editing && inputRef.current) { inputRef.current.focus(); inputRef.current.select(); } }, [editing]);
   if (editing) {
     return (
-      <input ref={inputRef} style={styles.inlineTextInput} value={draft} placeholder={placeholder}
+      <input ref={inputRef} style={{ ...styles.inlineTextInput, ...(inputStyle || {}) }} value={draft} placeholder={placeholder}
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
@@ -4698,10 +4726,14 @@ function InlineDate({ value, onCommit, placeholder = "—", inputStyle, disabled
 // Notes are append-only: existing history stays as read-only text, and a new
 // entry (dated) is added at the end and saved immediately — no need to open
 // the full edit drawer just to jot something down.
-function SummaryNotes({ lead, onSave }) {
+function SummaryNotes({ lead, onSave, canEdit }) {
   const entries = useMemo(() => noteEntries(lead.summary), [lead.summary]);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  // Index (in the newest-first list) of the note being edited, and its text.
+  const [editIdx, setEditIdx] = useState(-1);
+  const [editText, setEditText] = useState("");
+  useEffect(() => { setEditIdx(-1); }, [lead.id]);
   const addNote = async () => {
     const text = draft.trim();
     if (!text || saving) return;
@@ -4716,15 +4748,65 @@ function SummaryNotes({ lead, onSave }) {
       setSaving(false);
     }
   };
+  // The summary is stored one note per line, oldest first; rebuild it from the
+  // newest-first list after an edit or delete. A note keeps its original date.
+  const writeEntries = (list) => onSave({
+    ...lead,
+    summary: [...list].reverse().map((n) => (n.date ? `[${n.date}] ${n.text}` : n.text)).join("\n"),
+  });
+  const saveEdit = async () => {
+    const text = editText.replace(/\s*\n\s*/g, " ").trim();
+    if (!text || saving) return;
+    setSaving(true);
+    try {
+      await writeEntries(entries.map((n, i) => (i === editIdx ? { ...n, text } : n)));
+      setEditIdx(-1);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const deleteNote = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await writeEntries(entries.filter((_, i) => i !== editIdx));
+      setEditIdx(-1);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div style={styles.summaryBox}>
       <div style={styles.summaryLabel}>הערות</div>
       {entries.length > 0 && (
         <div style={styles.noteList}>
           {entries.map((n, i) => (
-            <div key={i} style={styles.noteItem}>
+            <div key={i} style={{ ...styles.noteItem, position: "relative" }}>
               {n.date && <span style={styles.noteDate}>{n.date}</span>}
-              <p style={styles.noteText}>{n.text}</p>
+              {editIdx === i ? (
+                <>
+                  <textarea style={{ ...styles.summaryAddInput, width: "100%", minHeight: 70 }} value={editText} autoFocus
+                    onChange={(e) => setEditText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); }
+                      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditIdx(-1); }
+                    }} />
+                  <div style={styles.noteEditBtns}>
+                    <button style={{ ...styles.summaryAddBtn, opacity: editText.trim() && !saving ? 1 : 0.5 }}
+                      disabled={!editText.trim() || saving} onClick={saveEdit}>{saving ? "שומר…" : "שמור"}</button>
+                    <button style={styles.noteGhostBtn} disabled={saving} onClick={() => setEditIdx(-1)}>ביטול</button>
+                    <button style={{ ...styles.noteGhostBtn, color: "#EF4444", marginInlineStart: "auto" }} disabled={saving} onClick={deleteNote}>מחק הערה</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p style={{ ...styles.noteText, ...(canEdit ? { paddingLeft: 26 } : {}) }}>{n.text}</p>
+                  {canEdit && (
+                    <button type="button" style={styles.noteEditIcon} title="עריכת הערה" aria-label="עריכת הערה"
+                      onClick={() => { setEditIdx(i); setEditText(n.text); }}><Pencil size={13} /></button>
+                  )}
+                </>
+              )}
             </div>
           ))}
         </div>
@@ -5594,6 +5676,15 @@ const styles = {
   drawerName: { fontSize: 22, fontWeight: 800, margin: "0 0 4px", color: KAPPA.ink },
   drawerRef: { fontSize: 13.5, color: "#94A3B8" },
   contactRow: { display: "flex", gap: 10, marginBottom: 20 },
+  contactCell: { flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column" },
+  contactInput: { fontFamily: FONT, fontSize: 14, fontWeight: 600, padding: "10px 12px", borderRadius: 10, border: `1.5px solid ${KAPPA.teal}`, color: KAPPA.ink, background: "#fff", width: "100%", minWidth: 0, textAlign: "center" },
+  contactAdd: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "10px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px dashed ${KAPPA.teal}88`, fontSize: 13.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
+  contactEditBtn: { position: "absolute", left: 6, top: 6, width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 8, border: "none", background: "transparent", color: KAPPA.tealDark, opacity: 0.6, cursor: "pointer" },
+  contactErr: { color: "#EF4444", fontSize: 12, fontWeight: 600, marginTop: 5, textAlign: "center" },
+  drawerNameInput: { fontSize: 20, fontWeight: 800, textAlign: "center", padding: "6px 10px" },
+  noteEditIcon: { position: "absolute", left: 6, top: 6, width: 26, height: 26, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 7, border: "none", background: "transparent", color: "#94A3B8", cursor: "pointer" },
+  noteEditBtns: { display: "flex", alignItems: "center", gap: 8, marginTop: 8 },
+  noteGhostBtn: { background: "transparent", border: "none", color: KAPPA.graphite, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT, padding: "6px 4px" },
   contactBtn: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "11px", borderRadius: 10, background: KAPPA.tealSoft, color: KAPPA.tealDark, textDecoration: "none", fontSize: 13.5, fontWeight: 600, direction: "ltr" },
   detailGrid: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1, background: "#F1F5F9", borderRadius: 12, overflow: "hidden", marginBottom: 18 },
   detail: { background: "#fff", padding: "13px 14px" },
