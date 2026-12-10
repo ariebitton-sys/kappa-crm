@@ -4411,11 +4411,13 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
                 <div style={styles.switchLabel}>סטטוס</div>
                 <div style={styles.switchBtns}>
                   {STAGES.map((s) => (
-                    <button key={s.id} onClick={() => canEdit && onMove(s.id)} disabled={!canEdit} style={{
+                    <button key={s.id} onClick={() => canEdit && onMove(s.id)} disabled={!canEdit}
+                      aria-pressed={lead.stage === s.id} style={{
                       ...styles.switchBtn,
+                      ...(isMobile ? styles.switchBtnMobile : {}),
                       background: lead.stage === s.id ? s.color : s.soft,
                       color: lead.stage === s.id ? "#fff" : s.color,
-                      borderColor: lead.stage === s.id ? KAPPA.tealDark : "transparent",
+                      borderColor: lead.stage === s.id ? "#111827" : "transparent",
                       cursor: canEdit ? "pointer" : "not-allowed",
                       opacity: canEdit || lead.stage === s.id ? 1 : 0.55,
                     }}>{s.label}</button>
@@ -4433,9 +4435,8 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
             return maximized ? (
               <div className="drawer-grid-2col">
                 <div>
-                  {topBlock}{contactBlock}{marketingBlock}{detailBlock}
+                  {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
                   <InvestmentsView lead={lead} />
-                  {reasonBlock}
                   {notesBlock}
                 </div>
                 <div>
@@ -4443,21 +4444,18 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
                   {meetingBlock}
                   {historyBlock}
                   {journeyBlock}
-                  {stageSwitchBlock}
                   {deleteBlock}
                 </div>
               </div>
             ) : (
               <>
-                {topBlock}{contactBlock}{marketingBlock}{detailBlock}
+                {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
                 <InvestmentsView lead={lead} />
-                {reasonBlock}
                 {notesBlock}
                 {tasksBlock}
                 {meetingBlock}
                 {historyBlock}
                 {journeyBlock}
-                {stageSwitchBlock}
                 {deleteBlock}
               </>
             );
@@ -5619,7 +5617,7 @@ const styles = {
   aiSummaryResult: { marginTop: 14, background: "#fff", borderRadius: 10, padding: "12px 14px", border: `1px solid ${KAPPA.teal}33` },
   journeyPromo: { background: `linear-gradient(135deg, ${KAPPA.tealSoft}, #F0FBFC)`, borderRadius: 14, padding: "18px", marginBottom: 18, border: `1px solid ${KAPPA.teal}22` },
   promoHead: { display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, marginBottom: 18 },
-  stageSwitch: { marginTop: 4 },
+  stageSwitch: { marginTop: -4, marginBottom: 20 },
   dangerZone: { marginTop: 22, paddingTop: 16, borderTop: "1px solid #F1F5F9", display: "flex", justifyContent: "flex-start" },
   binBox: { width: 560, maxWidth: "94vw", maxHeight: "82vh", background: "#fff", borderRadius: 16, display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 18px 50px rgba(0,0,0,0.18)" },
   binHead: { display: "flex", alignItems: "center", justifyContent: "space-between", flexDirection: "row-reverse", padding: "14px 18px", borderBottom: "1px solid #F1F5F9" },
@@ -5631,8 +5629,11 @@ const styles = {
   restoreBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: `1px solid ${KAPPA.teal}55`, borderRadius: 9, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
   deleteBtn: { display: "inline-flex", alignItems: "center", gap: 7, background: "#FEF2F2", color: "#EF4444", border: "1px solid #FECACA", borderRadius: 9, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   switchLabel: { fontSize: 13, fontWeight: 600, color: KAPPA.graphite, marginBottom: 10 },
-  switchBtns: { display: "flex", flexWrap: "wrap", gap: 8 },
-  switchBtn: { border: "2px solid transparent", borderRadius: 9, padding: "9px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
+  // All seven stages on one row: equal-width buttons, a two-word label wraps
+  // inside its button instead of pushing the row onto a second line.
+  switchBtns: { display: "flex", gap: 5 },
+  switchBtn: { flex: "1 1 0", minWidth: 0, minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", lineHeight: 1.25, border: "2px solid transparent", borderRadius: 9, padding: "6px 4px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
+  switchBtnMobile: { fontSize: 11, padding: "5px 2px", minHeight: 42 },
   centerState: { display: "flex", flexDirection: "column", alignItems: "center", gap: 14, padding: "70px 20px", textAlign: "center" },
   stateText: { fontSize: 14, color: "#94A3B8", maxWidth: 340, lineHeight: 1.6 },
   retryBtn: { border: "none", borderRadius: 9, padding: "10px 20px", background: KAPPA.teal, color: "#fff", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
