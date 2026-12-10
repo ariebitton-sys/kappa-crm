@@ -3221,7 +3221,7 @@ function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, 
     { key: "name", label: "שם" },
     { key: "stage", label: "שלב" },
     { key: "campaign", label: "קמפיין" },
-    { key: "amount", label: "סכום" },
+    { key: "amount", label: "גובה השקעה" },
     { key: "next_call", label: "שיחה הבאה" },
     { key: "last_contact", label: "קשר אחרון" },
     { key: "age", label: "ימים בשלב" },
@@ -3941,6 +3941,20 @@ function TasksBlock({ lead, owners, session, onSaveTasks, onNotify }) {
   const toggle = (id) => onSaveTasks(lead, tasks.map((x) => (x.id === id
     ? { ...x, done: !x.done, done_at: !x.done ? todayStr() : "" } : x)));
   const remove = (id) => onSaveTasks(lead, tasks.filter((x) => x.id !== id));
+  // Change one field of a task in place. A call task's date drives the lead's
+  // "שיחה הבאה" (the update path keeps the two in step), and a new owner gets
+  // the same "task assigned" notice as on a new task.
+  const patchTask = (id, patch) => {
+    const t = tasks.find((x) => x.id === id);
+    if (!t) return;
+    onSaveTasks(lead, tasks.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    if (patch.owner && patch.owner !== t.owner && onNotify) {
+      onNotify("task_assigned", {
+        to: patch.owner, task_title: patch.title || t.title, lead_name: lead.name, due: patch.due !== undefined ? patch.due : t.due,
+        actor_name: (session && session.name) || "",
+      });
+    }
+  };
 
   const sorted = [...tasks].sort((a, b) => {
     if (a.done !== b.done) return a.done ? 1 : -1;
@@ -3959,12 +3973,38 @@ function TasksBlock({ lead, owners, session, onSaveTasks, onNotify }) {
         return (
           <div key={t.id} style={styles.taskMini}>
             <TaskCheck done={!!t.done} onToggle={() => toggle(t.id)} compact />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ ...styles.taskMiniTitle, textDecoration: t.done ? "line-through" : "none", color: t.done ? "#94A3B8" : KAPPA.ink }}>{t.title}</div>
-              <div style={styles.taskMiniMeta}>
-                {typeLabel(t.type)}{t.due ? ` · ${t.due}` : ""}{t.owner ? ` · ${ownerLabel(t.owner, userRows)}` : ""}
+            {t.done ? (
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ ...styles.taskMiniTitle, textDecoration: "line-through", color: "#94A3B8" }}>{t.title}</div>
+                <div style={styles.taskMiniMeta}>
+                  {typeLabel(t.type)}{t.due ? ` · ${t.due}` : ""}{t.owner ? ` · ${ownerLabel(t.owner, userRows)}` : ""}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ ...styles.taskMiniTitle, color: KAPPA.ink }}>
+                  <InlineText value={t.title} placeholder="שם המשימה"
+                    onCommit={(v) => { if (v && v !== t.title) patchTask(t.id, { title: v }); }} />
+                </div>
+                <div style={styles.taskMiniEditRow}>
+                  <span>{typeLabel(t.type)}</span>
+                  <span>·</span>
+                  <InlineDate value={t.due || ""} placeholder="ללא מועד"
+                    onCommit={(v) => { if (v !== (t.due || "")) patchTask(t.id, { due: v }); }} />
+                  <span>·</span>
+                  <span className="inline-date" style={{ ...styles.inlineSelectWrap, margin: 0, maxWidth: 190 }} title="לחץ לשינוי אחראי — נשמר מיד">
+                    <select style={{ ...styles.inlineSelect, fontSize: 12, fontWeight: 600, color: "#64748B" }}
+                      value={t.owner || ""} aria-label="אחראי"
+                      onChange={(e) => { if (e.target.value !== (t.owner || "")) patchTask(t.id, { owner: e.target.value }); }}>
+                      <option value="">ללא אחראי</option>
+                      {(t.owner && !owners.includes(t.owner) ? owners.concat([t.owner]) : owners).map((o) => (
+                        <option key={o} value={o}>{ownerLabel(o, userRows)}</option>
+                      ))}
+                    </select>
+                  </span>
+                </div>
+              </div>
+            )}
             {late && <span style={styles.taskLate}>באיחור</span>}
             {t.type === REFERRAL_FEE_TYPE
               ? <span style={styles.taskDeleteSpacer} title="משימת מערכת: אפשר לסמן כבוצע, לא למחוק" />
@@ -4118,11 +4158,18 @@ function InvestmentsInline({ lead, onSave, onDirty }) {
   const saved = parseInvestments(lead);
   const savedKey = JSON.stringify(saved);
   const [rows, setRows] = useState(saved);
+  // The stored split the rows were last loaded from; "dirty" means the user
+  // changed something since, not that the stored value moved underneath.
+  const [baseKey, setBaseKey] = useState(savedKey);
   const [saving, setSaving] = useState(false);
-  const dirty = JSON.stringify(rows) !== savedKey;
-  // Pick up a change saved elsewhere (or the 30-second refresh) — but never
-  // while the user is in the middle of editing.
-  useEffect(() => { if (!dirty) setRows(JSON.parse(savedKey)); }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = JSON.stringify(rows) !== baseKey;
+  // Pick up a change saved elsewhere ("גובה השקעה", another user, the 30-second
+  // refresh) — but never while the user is in the middle of editing.
+  useEffect(() => {
+    if (savedKey === baseKey) return;
+    if (!dirty) setRows(JSON.parse(savedKey));
+    if (!dirty) setBaseKey(savedKey);
+  }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (onDirty) onDirty(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = async () => {
@@ -4133,28 +4180,33 @@ function InvestmentsInline({ lead, onSave, onDirty }) {
       if (isCompoundEligible(r.track)) o.compound = !!r.compound;
       return o;
     });
+    // An amount with no track chosen yet ("about $100K") is kept as the lead's
+    // total while no track has been picked, rather than dropped.
+    const loose = rows.filter((r) => !r.track && (Number(r.amount) || 0) > 0);
     const next = {
       ...lead,
       investments: JSON.stringify(clean),
-      amount: investmentsTotal(clean),      // aggregate total keeps KPIs/Kanban working
+      amount: clean.length ? investmentsTotal(clean) : investmentsTotal(loose), // aggregate total keeps KPIs/Kanban working
       track: investmentsTracksLabel(clean), // comma-joined tracks for legacy display
     };
     try {
       await onSave(next);
-      setRows(parseInvestments(next));
+      const after = parseInvestments(next);
+      setRows(after);
+      setBaseKey(JSON.stringify(after));
     } finally {
       setSaving(false);
     }
   };
   return (
-    <div style={{ marginBottom: 18 }}>
+    <div style={{ marginBottom: 18 }} id={`lead-tracks-${lead.id}`}>
       <InvestmentsEditor rows={rows} onChange={setRows} />
       {dirty && (
         <div style={{ display: "flex", gap: 10 }}>
           <button style={{ ...styles.saveBtn, flex: 1, opacity: saving ? 0.5 : 1 }} disabled={saving} onClick={save}>
             {saving ? "שומר…" : "שמור מסלולים"}
           </button>
-          <button style={styles.cancelBtn} disabled={saving} onClick={() => setRows(JSON.parse(savedKey))}>ביטול</button>
+          <button style={styles.cancelBtn} disabled={saving} onClick={() => { setRows(JSON.parse(savedKey)); setBaseKey(savedKey); }}>ביטול</button>
         </div>
       )}
     </div>
@@ -4385,7 +4437,7 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
               <div style={styles.detailGrid} className="detail-grid">
                 <OwnerDetail lead={lead} owners={owners} canEdit={canEdit} onSave={onSave} />
                 <LeadCampaignDetail lead={lead} canEdit={canEdit} onSave={onSave} />
-                <Detail label="סכום כולל" value={fmtMoney(lead.amount)} />
+                <AmountDetail lead={lead} canEdit={canEdit} onSave={onSave} />
                 <DateDetail label="מועד פגישה" value={lead.meeting_date || ""} canEdit={canEdit}
                   onCommit={(v) => onSave({ ...lead, meeting_date: v })} />
                 <DateDetail label="קשר אחרון" value={lead.last_contact || ""} canEdit={canEdit}
@@ -4494,6 +4546,74 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
   );
 }
 const ARCHIVE_COLOR = "#94A3B8";
+// "גובה השקעה" in the lead card. With no track, or a single track, the amount
+// is typed right here (the single track's amount follows it); with the money
+// split across several tracks the figure is their sum, so clicking it takes
+// you to the tracks editor instead. Accepts 100000, 100,000, $100K or 1.5M.
+const parseMoneyInput = (v) => {
+  const t = String(v || "").replace(/[$,\s]/g, "").toUpperCase();
+  if (!t) return 0;
+  const m = t.match(/^(\d+(?:\.\d+)?)([KM])?$/);
+  if (!m) return NaN;
+  const mult = m[2] === "M" ? 1000000 : m[2] === "K" ? 1000 : 1;
+  return Math.round(Number(m[1]) * mult);
+};
+function AmountDetail({ lead, canEdit, onSave }) {
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!err) return undefined;
+    const t = setTimeout(() => setErr(""), 5000);
+    return () => clearTimeout(t);
+  }, [err]);
+  const label = "גובה השקעה";
+  if (!canEdit) return <Detail label={label} value={fmtMoney(lead.amount)} />;
+  const rows = parseInvestments(lead);
+  const tracked = rows.filter((r) => r.track);
+  if (tracked.length >= 2) {
+    const jump = () => {
+      const el = document.getElementById(`lead-tracks-${lead.id}`);
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      const input = el.querySelector('input[type="number"]');
+      if (input) setTimeout(() => input.focus(), 350);
+    };
+    return (
+      <div style={styles.detail}>
+        <div style={styles.detailLabel}>{label}</div>
+        <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
+          <button type="button" className="inline-date" style={styles.inlineDateBtn} onClick={jump}
+            title="הסכום מחושב מכל המסלולים. לחץ לעריכת המסלולים">
+            <span>{fmtMoney(lead.amount)}</span>
+            <Pencil size={12} className="inline-date-icon" style={{ opacity: 0.4, flexShrink: 0 }} />
+          </button>
+        </div>
+        <div style={styles.detailSub}>סכום של {tracked.length} מסלולים</div>
+      </div>
+    );
+  }
+  const commit = (v) => {
+    const n = parseMoneyInput(v);
+    if (isNaN(n)) { setErr("סכום לא תקין, לא נשמר"); return; }
+    if (n === (Number(lead.amount) || 0)) return;
+    if (tracked.length === 1) {
+      const t = tracked[0];
+      const row = { track: t.track, amount: n };
+      if (isCompoundEligible(t.track)) row.compound = !!t.compound;
+      onSave({ ...lead, investments: JSON.stringify([row]), amount: n, track: investmentsTracksLabel([row]) });
+    } else {
+      onSave({ ...lead, amount: n || "" });
+    }
+  };
+  return (
+    <div style={styles.detail}>
+      <div style={styles.detailLabel}>{label}</div>
+      <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
+        <InlineText value={Number(lead.amount) ? fmtMoney(lead.amount) : ""} placeholder="הזן סכום" onCommit={commit} />
+      </div>
+      {err && <div style={{ ...styles.contactErr, textAlign: "inherit" }}>{err}</div>}
+    </div>
+  );
+}
 function Detail({ label, value, highlight }) {
   return (
     <div style={styles.detail}>
@@ -4571,10 +4691,11 @@ function LeadCampaignDetail({ lead, canEdit, onSave }) {
           </span>
         )}
       </div>
-      {(isReferral || referrer) && (
+      {/* Shown on every lead so a referrer can be added whatever the campaign. */}
+      {(
         <div style={styles.detailSub}>
           <span style={{ flexShrink: 0 }}>מפנה:</span>
-          <InlineText value={referrer} placeholder="הוסף גורם מפנה" startOpen={refOpen}
+          <InlineText value={referrer} placeholder="הוסף" startOpen={refOpen}
             onCommit={(v) => { setRefOpen(false); if (v !== referrer) onSave({ ...lead, referrer: v }); }}
             onCancel={() => setRefOpen(false)} />
         </div>
@@ -5401,6 +5522,7 @@ const styles = {
   taskMini: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #EEF2F6" },
   taskMiniTitle: { fontSize: 14, fontWeight: 600 },
   taskMiniMeta: { fontSize: 12, color: "#94A3B8", marginTop: 2 },
+  taskMiniEditRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, fontSize: 12, color: "#94A3B8", marginTop: 4 },
   taskLate: { fontSize: 11.5, fontWeight: 700, color: "#B91C1C", background: "#FEF2F2", borderRadius: 6, padding: "2px 7px" },
   taskDeleteSpacer: { display: "inline-block", width: 14, flexShrink: 0 },
   taskDelete: { border: "none", background: "transparent", color: "#CBD5E1", fontSize: 18, lineHeight: 1, cursor: "pointer", padding: "0 2px" },
