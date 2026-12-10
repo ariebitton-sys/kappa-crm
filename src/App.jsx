@@ -153,7 +153,7 @@ function LoginScreen({ onCredential, error, checking }) {
 // ============ Pipeline stages ============
 const STAGES = [
   { id: "new",        label: "חדש",            color: "#6366F1", soft: "#EEF0FF" },
-  { id: "contact",    label: "בטיפול",         color: "#0EA5E9", soft: "#E6F6FE" },
+  { id: "contact",    label: "בתיאום פגישה",   color: "#0EA5E9", soft: "#E6F6FE" },
   { id: "meeting",    label: "נקבעה פגישה",    color: "#8B5CF6", soft: "#F1EBFE" },
   // "future" = had the meeting, hasn't decided yet, needs follow-up. Every lead
   // here carries a next-call date (asked for on the way in); cold ones get a
@@ -2424,7 +2424,7 @@ function stagesByLead(events) {
 }
 // How far along FUNNEL_PATH a lead got: the furthest of its current stage and
 // every stage in its history. Reaching a step counts as passing all the steps
-// before it, so a lead that went straight from "בטיפול" to "מעוניין" still
+// before it, so a lead that went straight from "בתיאום פגישה" to "מעוניין" still
 // counts as having reached the meeting, and a lead lost after a meeting still
 // counts for the meeting. That keeps every conversion rate at or below 100%.
 // Creating a lead isn't logged as an event, so every lead starts at "new".
