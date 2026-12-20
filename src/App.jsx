@@ -4,7 +4,7 @@ import {
   TrendingUp, Clock, CheckCircle2, ChevronLeft,
   ArrowLeft, Target, Wallet, CalendarClock,
   Sparkles, DollarSign, RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
-  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send
+  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send, Lock
 } from "lucide-react";
 
 // ============ API ============
@@ -33,6 +33,8 @@ const API = {
   taskTypeDelete: `${API_BASE}/crm/task-type/delete`,
   notifPrefs: `${API_BASE}/crm/notification-prefs`,
   notifPrefSave: `${API_BASE}/crm/notification-pref/save`,
+  notifRules: `${API_BASE}/crm/notification-rules`,
+  notifRuleSave: `${API_BASE}/crm/notification-rule/save`,
   notify: `${API_BASE}/crm/notify`,
 };
 
@@ -226,6 +228,33 @@ const NOTIFICATIONS = [
   { id: "weekly_summary", label: "סיכום שבועי", group: "התראות שבועיות" },
 ];
 const NOTIF_GROUPS = ["התראות מיידיות", "התראות יומיות", "התראות שבועיות"];
+
+// ---- Notification permissions ------------------------------------------------
+// An admin decides, per person and notification, whether it is blocked, left to
+// the person, or mandatory. Rows live in the NotificationRules tab and only
+// explicit decisions are stored: a cell nobody touched follows the role
+// default below, which is exactly how notifications behaved before permissions
+// existed. The n8n notification workflow applies the same rule on its side, so
+// a blocked notification stays blocked even for someone on an old copy of this page.
+const NOTIF_MODES = [
+  { id: "off",  label: "חסום",    on: { bg: "#FEE2E2", fg: "#B91C1C", ring: "#FCA5A5" } },
+  { id: "user", label: "לבחירתו", on: { bg: "#FFFFFF", fg: "#334155", ring: "#CBD5E1" } },
+  { id: "on",   label: "חובה",    on: { bg: KAPPA.teal, fg: "#FFFFFF", ring: KAPPA.teal } },
+];
+const notifKey = (email, notifId) => `${String(email || "").trim().toLowerCase()}|${notifId}`;
+const defaultNotifMode = (role, n) => (n.admin && role !== "admin" ? "off" : "user");
+const notifModeFor = (rules, user, n) => rules[notifKey(user.email, n.id)] || defaultNotifMode(user.role, n);
+// The person's own switch: their stored choice, else the catalogue default.
+const ownNotifPref = (prefs, email, n) => {
+  const k = notifKey(email, n.id);
+  return Object.prototype.hasOwnProperty.call(prefs, k) ? prefs[k] : !!n.on;
+};
+const receivesNotif = (rules, prefs, user, n) => {
+  const m = notifModeFor(rules, user, n);
+  if (m === "on") return true;
+  if (m === "off") return false;
+  return ownNotifPref(prefs, user.email, n);
+};
 
 const TaskTypesCtx = React.createContext(null);
 function useTaskTypes() {
@@ -2161,40 +2190,60 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   );
 }
 
-// Each person manages their own notifications. Only explicit choices are sent
-// to the server, so a switch the user never touches keeps following its
-// default rather than being frozen at whatever it looked like on first load.
+// Two tabs. "ההתראות שלי": each person switches their own notifications, inside
+// whatever an admin allowed (blocked ones are hidden, mandatory ones are shown
+// locked). "הרשאות צוות" (admins only): the per-person permission grid.
+// Only explicit choices are sent to the server, so a switch nobody touched
+// keeps following its default rather than being frozen at first-load state.
 function NotificationsScreen({ session, flash }) {
-  const { isAdmin } = useUsers();
-  const [prefs, setPrefs] = useState({});
+  const { isAdmin, me, rows: userRows } = useUsers();
+  const [prefs, setPrefs] = useState({});   // every person's own choices, by notifKey
+  const [rules, setRules] = useState({});   // admin decisions, by notifKey
   const [state, setState] = useState("loading");
+  const [rulesState, setRulesState] = useState("loading");
   const [busy, setBusy] = useState("");
+  const [tab, setTab] = useState("mine");
   const email = ((session && session.email) || "").toLowerCase();
+  // With no roster yet everyone counts as an admin (see usersValue), so the
+  // role used for defaults follows the same rule.
+  const meUser = { email, role: isAdmin ? "admin" : ((me && me.role) || "sales") };
 
   const load = useCallback(async () => {
     setState("loading");
-    try {
-      const res = await fetch(API.notifPrefs);
-      if (!res.ok) throw new Error();
-      const d = await res.json();
+    setRulesState("loading");
+    const getJson = (url) => fetch(url).then((res) => { if (!res.ok) throw new Error(); return res.json(); });
+    const [p, r] = await Promise.allSettled([getJson(API.notifPrefs), getJson(API.notifRules)]);
+    if (p.status === "fulfilled") {
       const map = {};
-      (d.prefs || []).forEach((r) => {
-        if (String(r.email || "").toLowerCase() === email) map[r.notif_id] = !!r.enabled;
+      ((p.value && p.value.prefs) || []).forEach((row) => {
+        if (row && row.email && row.notif_id) map[notifKey(row.email, row.notif_id)] = !!row.enabled;
       });
       setPrefs(map);
-      setState("ready");
-    } catch {
-      setState("error");
     }
-  }, [email]);
+    // A failed permissions load must not take the person's own screen down
+    // with it: that screen falls back to the role defaults (which the server
+    // enforces anyway), and only the admin tab reports the problem.
+    if (r.status === "fulfilled") {
+      const map = {};
+      ((r.value && r.value.rules) || []).forEach((row) => {
+        if (row && row.email && row.notif_id && NOTIF_MODES.some((m) => m.id === row.mode)) {
+          map[notifKey(row.email, row.notif_id)] = row.mode;
+        }
+      });
+      setRules(map);
+      setRulesState("ready");
+    } else {
+      setRulesState("error");
+    }
+    setState(p.status === "fulfilled" ? "ready" : "error");
+  }, []);
   useEffect(() => { load(); }, [load]);
 
-  const isOn = (n) => (Object.prototype.hasOwnProperty.call(prefs, n.id) ? prefs[n.id] : !!n.on);
-
   const toggle = async (n) => {
-    const next = !isOn(n);
-    setBusy(n.id);
-    setPrefs((p) => ({ ...p, [n.id]: next }));
+    const k = notifKey(email, n.id);
+    const next = !ownNotifPref(prefs, email, n);
+    setBusy(k);
+    setPrefs((p) => ({ ...p, [k]: next }));
     try {
       const res = await fetch(API.notifPrefSave, {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -2204,18 +2253,64 @@ function NotificationsScreen({ session, flash }) {
       const out = await res.json();
       if (!out || out.ok !== true) throw new Error();
     } catch {
-      setPrefs((p) => ({ ...p, [n.id]: !next }));
+      setPrefs((p) => ({ ...p, [k]: !next }));
       flash("שמירת ההעדפה נכשלה", "err");
     }
     setBusy("");
   };
 
-  const visible = NOTIFICATIONS.filter((n) => !n.admin || isAdmin);
+  // Saved the moment it's clicked, like every other switch in the CRM; a
+  // failed save puts the cell back and says so.
+  const setRule = async (user, n, mode) => {
+    if (notifModeFor(rules, user, n) === mode) return;
+    const k = notifKey(user.email, n.id);
+    const had = Object.prototype.hasOwnProperty.call(rules, k);
+    const prev = rules[k];
+    setBusy(k);
+    setRules((r) => ({ ...r, [k]: mode }));
+    try {
+      const res = await fetch(API.notifRuleSave, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: user.email, notif_id: n.id, mode, updated_by: email }),
+      });
+      if (!res.ok) throw new Error();
+      const out = await res.json();
+      if (!out || out.ok !== true) throw new Error();
+    } catch {
+      setRules((r) => {
+        const c = { ...r };
+        if (had) c[k] = prev; else delete c[k];
+        return c;
+      });
+      flash("שמירת ההרשאה נכשלה", "err");
+    }
+    setBusy("");
+  };
+
+  const visible = NOTIFICATIONS.filter((n) => notifModeFor(rules, meUser, n) !== "off");
+  const anyLocked = visible.some((n) => notifModeFor(rules, meUser, n) === "on");
+  const team = userRows.filter((u) => u.active);
 
   return (
     <div>
       <h1 style={styles.pageTitle}>התראות</h1>
-      <p style={styles.pageSub}>בחר אילו התראות מייל תרצה לקבל. ההגדרות אישיות ולא משפיעות על אחרים.</p>
+      {isAdmin && (
+        <div style={styles.tabBar}>
+          {[{ id: "mine", label: "ההתראות שלי" }, { id: "team", label: "הרשאות צוות" }].map((t) => (
+            <button key={t.id} onClick={() => setTab(t.id)} style={{
+              ...styles.tabBtn,
+              color: tab === t.id ? KAPPA.tealDark : "#8695A8",
+              borderBottomColor: tab === t.id ? KAPPA.teal : "transparent",
+              fontWeight: tab === t.id ? 800 : 600,
+            }}>{t.label}</button>
+          ))}
+        </div>
+      )}
+      <p style={styles.pageSub}>
+        {tab === "team" && isAdmin
+          ? "קבע לכל איש צוות אילו התראות הוא מקבל. כל שינוי נשמר מיד ונאכף גם בשרת."
+          : "בחר אילו התראות מייל תרצה לקבל. ההגדרות אישיות ולא משפיעות על אחרים."}
+      </p>
 
       {state === "loading" && (
         <div style={styles.centerState}><RefreshCw size={24} color={KAPPA.teal} className="spin" /><p style={styles.stateText}>טוען העדפות…</p></div>
@@ -2228,49 +2323,180 @@ function NotificationsScreen({ session, flash }) {
         </div>
       )}
 
-      {state === "ready" && NOTIF_GROUPS.map((g) => {
-        const items = visible.filter((n) => n.group === g);
-        if (!items.length) return null;
-        return (
-          <div key={g} style={{ ...styles.card, marginBottom: 20 }}>
-            <div style={styles.notifGroupHead}>
-              <Bell size={17} color={KAPPA.tealDark} />
-              <h3 style={styles.notifGroupTitle}>{g}</h3>
-              <span style={styles.notifGroupCount}>{items.length}</span>
-            </div>
-            {items.map((n, i) => (
-              <div key={n.id} style={{
-                ...styles.notifRow,
-                ...(i % 2 === 1 ? styles.notifRowAlt : {}),
-                ...(i === items.length - 1 ? styles.notifRowLast : {}),
-              }}>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={styles.notifLabel}>{n.label}</div>
-                  {n.admin && <div style={styles.campMeta}>למנהלים בלבד</div>}
-                </div>
-                <button
-                  style={{ ...styles.campToggleBtn, opacity: busy === n.id ? 0.5 : 1,
-                    background: isOn(n) ? KAPPA.tealSoft : "#F1F5F9",
-                    color: isOn(n) ? KAPPA.tealDark : "#94A3B8",
-                    borderColor: isOn(n) ? `${KAPPA.teal}55` : "#E2E8F0" }}
-                  disabled={busy === n.id}
-                  onClick={() => toggle(n)}>
-                  <Power size={14} /> {isOn(n) ? "מופעל" : "כבוי"}
-                </button>
-              </div>
-            ))}
-          </div>
-        );
-      })}
+      {state === "ready" && tab === "team" && isAdmin && (
+        <NotifPermissions users={team} rules={rules} prefs={prefs} state={rulesState}
+          busy={busy} onSet={setRule} onRetry={load} />
+      )}
 
-      {state === "ready" && (
-        <p style={styles.costHint}>
-          הסיכומים היומיים נשלחים בבוקר, והסעיפים השבועיים מצורפים אליהם בימי ראשון.
-          סיכום שכל הסעיפים בו ריקים לא נשלח בכלל. התראות מסע המשקיעים אינן מוגדרות כאן
-          וממשיכות לפעול כרגיל.
-        </p>
+      {state === "ready" && (tab === "mine" || !isAdmin) && (
+        <>
+          {visible.length === 0 && (
+            <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: "#64748B" }}>
+              מנהל המערכת לא הקצה לך התראות מייל כרגע.
+            </div>
+          )}
+          {NOTIF_GROUPS.map((g) => {
+            const items = visible.filter((n) => n.group === g);
+            if (!items.length) return null;
+            return (
+              <div key={g} style={{ ...styles.card, marginBottom: 20 }}>
+                <div style={styles.notifGroupHead}>
+                  <Bell size={17} color={KAPPA.tealDark} />
+                  <h3 style={styles.notifGroupTitle}>{g}</h3>
+                  <span style={styles.notifGroupCount}>{items.length}</span>
+                </div>
+                {items.map((n, i) => {
+                  const k = notifKey(email, n.id);
+                  const locked = notifModeFor(rules, meUser, n) === "on";
+                  const on = locked || ownNotifPref(prefs, email, n);
+                  return (
+                    <div key={n.id} style={{
+                      ...styles.notifRow,
+                      ...(i % 2 === 1 ? styles.notifRowAlt : {}),
+                      ...(i === items.length - 1 ? styles.notifRowLast : {}),
+                    }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={styles.notifLabel}>{n.label}</div>
+                        {locked
+                          ? <div style={styles.notifLockNote}><Lock size={13} /> חובה · נקבע על ידי מנהל</div>
+                          : (n.admin && meUser.role === "admin" && <div style={styles.campMeta}>למנהלים בלבד</div>)}
+                      </div>
+                      <button
+                        style={{ ...styles.campToggleBtn, opacity: busy === k ? 0.5 : 1,
+                          background: on ? KAPPA.tealSoft : "#F1F5F9",
+                          color: on ? KAPPA.tealDark : "#94A3B8",
+                          borderColor: on ? `${KAPPA.teal}55` : "#E2E8F0",
+                          cursor: locked ? "not-allowed" : "pointer" }}
+                        disabled={busy === k || locked}
+                        title={locked ? "מנהל המערכת הגדיר את ההתראה הזו כחובה" : ""}
+                        onClick={() => toggle(n)}>
+                        {locked ? <Lock size={14} /> : <Power size={14} />} {on ? "מופעל" : "כבוי"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          <p style={styles.costHint}>
+            הסיכומים היומיים נשלחים בבוקר, והסעיפים השבועיים מצורפים אליהם בימי ראשון.
+            סיכום שכל הסעיפים בו ריקים לא נשלח בכלל. התראות מסע המשקיעים אינן מוגדרות כאן
+            וממשיכות לפעול כרגיל.
+            {anyLocked && " התראות עם מנעול הוגדרו כחובה על ידי מנהל ולא ניתן לכבות אותן."}
+          </p>
+        </>
       )}
     </div>
+  );
+}
+
+// The admin grid: one row per notification, one column per active team member,
+// and a three-way switch in every cell. Under each switch is what actually
+// happens today, so "לבחירתו" never hides whether the person gets the mail.
+function NotifPermissions({ users, rules, prefs, state, busy, onSet, onRetry }) {
+  if (state === "error") {
+    return (
+      <div style={styles.centerState}>
+        <AlertCircle size={30} color="#EF4444" />
+        <p style={styles.stateText}>לא הצלחנו לטעון את הרשאות ההתראות.</p>
+        <button style={styles.retryBtn} onClick={onRetry}>נסה שוב</button>
+      </div>
+    );
+  }
+  if (state === "loading") {
+    return <div style={styles.centerState}><RefreshCw size={24} color={KAPPA.teal} className="spin" /></div>;
+  }
+  if (!users.length) {
+    return (
+      <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: "#64748B" }}>
+        אין עדיין משתמשים פעילים. הוסיפו את אנשי הצוות במסך המשתמשים, והם יופיעו כאן.
+      </div>
+    );
+  }
+  return (
+    <>
+      <div style={styles.card}>
+        <div style={{ overflowX: "auto" }}>
+          <table style={styles.statTable}>
+            <thead>
+              <tr>
+                <th style={{ ...styles.th, ...styles.permThFirst }}>התראה</th>
+                {users.map((u) => (
+                  <th key={u.email} style={styles.permTh}>
+                    <div style={styles.permUserName}>{u.name || u.email}</div>
+                    <span style={styles.permUserRole}>{roleLabel(u.role)}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {NOTIF_GROUPS.map((g) => (
+                <React.Fragment key={g}>
+                  <tr>
+                    <td colSpan={users.length + 1} style={styles.permGroupRow}>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        <Bell size={16} /> {g}
+                      </span>
+                    </td>
+                  </tr>
+                  {NOTIFICATIONS.filter((n) => n.group === g).map((n, i) => {
+                    const rowBg = i % 2 === 1 ? "#FBFCFD" : "#FFFFFF";
+                    return (
+                      <tr key={n.id} style={{ background: rowBg }}>
+                        <td style={{ ...styles.permLabelCell, background: rowBg }}>
+                          <div style={styles.notifLabel}>{n.label}</div>
+                          {n.admin && <div style={styles.campMeta}>ברירת מחדל: למנהלים בלבד</div>}
+                        </td>
+                        {users.map((u) => {
+                          const k = notifKey(u.email, n.id);
+                          const mode = notifModeFor(rules, u, n);
+                          const gets = receivesNotif(rules, prefs, u, n);
+                          return (
+                            <td key={u.email} style={styles.permCell}>
+                              <div style={styles.permSeg} role="radiogroup" aria-label={`${n.label}: ${u.name || u.email}`}>
+                                {NOTIF_MODES.map((m) => {
+                                  const active = mode === m.id;
+                                  return (
+                                    <button key={m.id} role="radio" aria-checked={active}
+                                      disabled={busy === k}
+                                      onClick={() => onSet(u, n, m.id)}
+                                      className="perm-seg-btn"
+                                      style={{
+                                        ...styles.permSegBtn,
+                                        ...(active ? { background: m.on.bg, color: m.on.fg, boxShadow: `inset 0 0 0 1.5px ${m.on.ring}` } : {}),
+                                        opacity: busy === k ? 0.55 : 1,
+                                      }}>
+                                      {m.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div style={{ ...styles.permStatus, color: gets ? "#047857" : "#94A3B8" }}>
+                                <span style={{ ...styles.permDot, background: gets ? "#10B981" : "#CBD5E1" }} />
+                                {gets ? "מקבל" : "לא מקבל"}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p style={styles.costHint}>
+        <strong>חסום:</strong> ההתראה לא נשלחת ולא מופיעה אצל המשתמש.{" "}
+        <strong>לבחירתו:</strong> המשתמש מפעיל ומכבה בעצמו במסך ההתראות שלו.{" "}
+        <strong>חובה:</strong> נשלחת תמיד, ואצל המשתמש היא מוצגת נעולה.
+        <br />
+        משבצת שלא שיניתם פועלת לפי ברירת המחדל: התראות שמסומנות "למנהלים בלבד" חסומות למי שאינו מנהל,
+        וכל השאר לבחירת המשתמש. משתמשים מושבתים לא מופיעים כאן כי הם לא מקבלים מיילים בכלל.
+        מי שביצע פעולה בעצמו לא מקבל עליה התראה, גם כשההתראה מוגדרת כחובה.
+      </p>
+    </>
   );
 }
 
@@ -3657,6 +3883,7 @@ function UsersAdmin({ session, flash, leads }) {
           מחיקה מסירה את השורה לגמרי ולכן מבקשת אישור בלחיצה שנייה; אי אפשר למחוק את עצמך
           או את המנהל האחרון. לחיצה על שם משתמש מאפשרת לערוך אותו — כתובת המייל היא המזהה
           ולכן אינה ניתנת לשינוי, ולהחלפתה צריך למחוק ולהוסיף מחדש.
+          אילו התראות כל משתמש מקבל נקבע במסך התראות, בלשונית הרשאות צוות.
           <br />
           {ROLES.map((r) => `${r.label}: ${r.hint}`).join(" · ")}
         </p>
@@ -5427,6 +5654,7 @@ const css = `
   * { box-sizing: border-box; }
   html, body { margin:0; overflow-x: hidden; max-width: 100%; }
   .nav-item:hover { background: rgba(255,255,255,0.06) !important; }
+  .perm-seg-btn:not([aria-checked="true"]):not(:disabled):hover { background: #E2E8F0 !important; color: #475569 !important; }
   .lead-card:hover { box-shadow: 0 4px 16px rgba(0,0,0,0.10); transform: translateY(-1px); }
   .kpi-clickable { cursor: pointer; transition: box-shadow .15s, transform .15s; }
   .kpi-clickable:hover { box-shadow: 0 4px 16px rgba(0,0,0,0.10); transform: translateY(-1px); }
@@ -5629,6 +5857,18 @@ const styles = {
   notifRow: { display: "flex", alignItems: "center", gap: 14, padding: "18px 26px", borderBottom: "1px solid #E8EDF2" },
   notifRowAlt: { background: "#FBFCFD" },
   notifRowLast: { borderBottom: "none" },
+  notifLockNote: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, marginTop: 5 },
+  permThFirst: { position: "sticky", right: 0, background: "#fff", zIndex: 2, minWidth: 200, fontSize: 15 },
+  permTh: { textAlign: "center", padding: "18px 8px 14px", borderBottom: "1px solid #E8EDF2", minWidth: 200, verticalAlign: "bottom" },
+  permUserName: { fontSize: 16.5, fontWeight: 800, color: KAPPA.ink, whiteSpace: "nowrap" },
+  permUserRole: { display: "inline-block", marginTop: 6, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, background: KAPPA.tealSoft, borderRadius: 20, padding: "2px 11px" },
+  permGroupRow: { background: KAPPA.tealSoft, borderTop: `2px solid ${KAPPA.teal}`, padding: "13px 24px", fontSize: 16.5, fontWeight: 800, color: KAPPA.tealDark, textAlign: "right" },
+  permLabelCell: { position: "sticky", right: 0, zIndex: 1, padding: "16px 22px", borderBottom: "1px solid #EEF2F6", textAlign: "right", minWidth: 200 },
+  permCell: { padding: "14px 8px", borderBottom: "1px solid #EEF2F6", textAlign: "center", verticalAlign: "middle" },
+  permSeg: { display: "inline-flex", gap: 3, background: "#F1F5F9", border: "1px solid #E2E8F0", borderRadius: 11, padding: 3 },
+  permSegBtn: { border: "none", background: "transparent", color: "#8695A8", borderRadius: 8, padding: "8px 10px", fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap", transition: "background .12s, color .12s" },
+  permStatus: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13.5, fontWeight: 700, marginTop: 8 },
+  permDot: { width: 8, height: 8, borderRadius: "50%", flexShrink: 0 },
   campActions: { display: "inline-flex", gap: 8, flexWrap: "wrap", justifyContent: "center" },
   campCostBtn: { display: "inline-flex", alignItems: "center", gap: 6, border: `1px solid ${KAPPA.teal}`, background: KAPPA.tealSoft, color: KAPPA.tealDark, borderRadius: 10, padding: "9px 15px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
   campToggleBtn: { display: "inline-flex", alignItems: "center", gap: 7, border: "1px solid #E2E8F0", borderRadius: 10, padding: "9px 16px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
