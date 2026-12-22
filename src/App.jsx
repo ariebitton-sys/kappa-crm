@@ -3281,18 +3281,15 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
     try { localStorage.setItem(BOARD_FIT_KEY, next ? "1" : "0"); } catch { /* per-browser convenience only */ }
     return next;
   });
-  // Newest lead first (LIFO) by created_at; falls back to id order.
-  // "מתלבט": nearest follow-up first, so the column reads as a to-call list and
-  // cold leads (follow-up a year out) sit at the bottom. A lead with no date
-  // goes to the top — it is the one that needs a follow-up set.
-  const sortByFollowUp = (arr) => [...arr].sort((a, b) => {
-    const da = parseDMY(a.next_call), db = parseDMY(b.next_call);
-    if (!da || !db) return (da ? 1 : 0) - (db ? 1 : 0);
-    return da - db;
-  });
+  // Every column: newest lead first (LIFO) by created_at. created_at is
+  // date-only, so leads added on the same day fall back to id order (new ids
+  // are creation timestamps, so the later one comes first). A lead with no
+  // creation date goes to the bottom of its column.
   const sortLifo = (arr) => [...arr].sort((a, b) => {
     const da = parseDMY(a.created_at), db = parseDMY(b.created_at);
     if (da && db && da - db !== 0) return db - da;
+    if (da && !db) return -1;
+    if (!da && db) return 1;
     return String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
   });
 
@@ -3381,7 +3378,7 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
         <div style={{ ...styles.board, ...(fit ? styles.boardFit : {}) }}>
           {STAGES.map((stage) => {
             const inStage = leads.filter((l) => l.stage === stage.id);
-            const all = stage.id === "future" ? sortByFollowUp(inStage) : sortLifo(inStage);
+            const all = sortLifo(inStage);
             const sum = all.reduce((s, l) => s + (Number(l.amount) || 0), 0);
             const isOpen = !!expanded[stage.id];
             const items = isOpen ? all : all.slice(0, COLLAPSED_LIMIT);
