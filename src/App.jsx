@@ -446,6 +446,109 @@ function investmentsTracksLabel(rows) {
   return rows.map((r) => r.track).filter(Boolean).join(", ");
 }
 
+// ============ Investment mix (תמהיל השקעה) ============
+// The investor's total ("amount") is split across the tracks. Storage is the
+// same as before: `investments` holds {track, amount, compound} for each track
+// that has money in it, and `amount` holds the investor's total. The editor
+// works on an "allocation": the total plus one row for every track, shown both
+// in dollars and as a percentage of the total. A total that isn't fully split
+// is allowed (the rest shows as not yet allocated); more than the total isn't.
+const TRACK_COLORS = { "Brick Capital": "#1FA9B8", "Multi Single": "#6366F1", "Fix and Flip": "#F59E0B", "Loan - 8%": "#10B981" };
+const trackColor = (t) => TRACK_COLORS[t] || "#94A3B8";
+const pctOf = (amount, total) => (Number(total) > 0 ? ((Number(amount) || 0) / Number(total)) * 100 : 0);
+const roundPct = (p) => Math.round(p * 10) / 10;
+const fmtPct = (p) => roundPct(p).toLocaleString("en-US", { maximumFractionDigits: 1 }) + "%";
+function allocationFromRows(rows, amount) {
+  const byTrack = {};
+  const extras = [];
+  (rows || []).forEach((r) => {
+    if (!r || !r.track) return;
+    const amt = Number(r.amount) || 0;
+    const have = byTrack[r.track];
+    if (have) { have.amount += amt; have.compound = have.compound || !!r.compound; return; }
+    const row = { track: r.track, amount: amt, compound: !!r.compound };
+    byTrack[r.track] = row;
+    if (TRACKS.indexOf(r.track) === -1) extras.push(row); // an old/unknown track is kept, not dropped
+  });
+  const out = TRACKS.map((t) => byTrack[t] || { track: t, amount: 0, compound: false }).concat(extras)
+    .map((r) => ({ track: r.track, amount: r.amount || "", compound: isCompoundEligible(r.track) ? !!r.compound : false }));
+  const total = Number(amount) || investmentsTotal(out);
+  return { total: total || "", rows: out };
+}
+function allocationFromLead(lead) {
+  return allocationFromRows(parseInvestments(lead), lead && lead.amount);
+}
+// The figures the editor shows: what's split, what's left, and whether it adds up.
+function allocationStatus(alloc) {
+  const allocated = investmentsTotal(alloc.rows);
+  const typed = Number(alloc.total) || 0;
+  const total = typed || allocated;
+  const diff = total - allocated;
+  const state = total <= 0 ? "empty" : diff === 0 ? "ok" : diff > 0 ? "under" : "over";
+  return { total, allocated, diff, state, pct: pctOf(allocated, total) };
+}
+// Changing the total keeps each track's percentage. When the split was complete
+// it stays complete: a rounding dollar goes to the largest track.
+function setAllocationTotal(alloc, newTotal) {
+  const n = Number(newTotal) || 0;
+  const before = allocationStatus(alloc);
+  if (!before.allocated || n <= 0 || before.total <= 0) return { ...alloc, total: n || "" };
+  const rows = alloc.rows.map((r) => {
+    const amt = Number(r.amount) || 0;
+    return { ...r, amount: amt ? Math.round((amt / before.total) * n) : "" };
+  });
+  if (before.state === "ok") {
+    const sum = investmentsTotal(rows);
+    if (sum !== n) {
+      let big = 0;
+      rows.forEach((r, i) => { if ((Number(r.amount) || 0) > (Number(rows[big].amount) || 0)) big = i; });
+      rows[big] = { ...rows[big], amount: (Number(rows[big].amount) || 0) + (n - sum) };
+    }
+  }
+  return { total: n, rows };
+}
+function setAllocationRow(alloc, i, patch) {
+  return {
+    ...alloc,
+    rows: alloc.rows.map((r, idx) => {
+      if (idx !== i) return r;
+      const merged = { ...r, ...patch };
+      if (!isCompoundEligible(merged.track)) merged.compound = false;
+      return merged;
+    }),
+  };
+}
+// A percentage typed for a track becomes its dollars, from the typed total.
+function setAllocationPct(alloc, i, pct) {
+  const total = Number(alloc.total) || 0;
+  if (total <= 0) return alloc;
+  const p = Math.max(0, Number(pct) || 0);
+  const amt = Math.round((total * p) / 100);
+  return setAllocationRow(alloc, i, { amount: amt || "" });
+}
+// Puts whatever isn't allocated yet on one track.
+function fillAllocationRemainder(alloc, i) {
+  const { diff } = allocationStatus(alloc);
+  if (diff <= 0) return alloc;
+  return setAllocationRow(alloc, i, { amount: (Number(alloc.rows[i].amount) || 0) + diff });
+}
+// What gets saved on the lead. Returns null when the tracks add up to more
+// than the total, which the editor won't save.
+function allocationPayload(alloc) {
+  const st = allocationStatus(alloc);
+  if (st.state === "over") return null;
+  const clean = alloc.rows.filter((r) => r.track && (Number(r.amount) || 0) > 0).map((r) => {
+    const o = { track: r.track, amount: Number(r.amount) || 0 };
+    if (isCompoundEligible(r.track)) o.compound = !!r.compound;
+    return o;
+  });
+  return {
+    investments: JSON.stringify(clean),
+    amount: st.total || "", // the investor's total keeps KPIs/Kanban working
+    track: investmentsTracksLabel(clean), // comma-joined tracks for legacy display
+  };
+}
+
 const fmtMoney = (n) => {
   const num = Number(n);
   return !n || isNaN(num) ? "—" : "$" + num.toLocaleString("en-US");
@@ -4327,96 +4430,145 @@ function JourneyBar({ current, done }) {
 }
 
 // ============ Investments Editor ============
-// Lets an investor split their investment across multiple tracks, each with its
-// own amount and (for eligible tracks) a compound-interest toggle.
-function InvestmentsEditor({ rows, onChange }) {
-  const update = (i, patch) => {
-    const next = rows.map((r, idx) => {
-      if (idx !== i) return r;
-      const merged = { ...r, ...patch };
-      // Clear compound if the new track isn't eligible
-      if (!isCompoundEligible(merged.track)) merged.compound = false;
-      return merged;
-    });
-    onChange(next);
-  };
-  const addRow = () => onChange([...rows, { track: "", amount: "", compound: false }]);
-  const removeRow = (i) => onChange(rows.filter((_, idx) => idx !== i));
-  const total = investmentsTotal(rows);
+// The investment mix: the investor's total, and for every track how much of it
+// goes there, in percent and in dollars. Typing either one updates the other;
+// changing the total keeps the percentages. Eligible tracks with money in them
+// get a compound-interest toggle.
+// A number box that keeps what's being typed while it has focus, and shows the
+// tidy value otherwise (so "33.3" or "100K" isn't rewritten mid-typing).
+function MixNumberInput({ value, display, parse, onValue, style, ...rest }) {
+  const [text, setText] = useState(null);
+  const shown = text != null ? text : display(value);
+  return (
+    <input {...rest} style={style} value={shown} dir="ltr" inputMode="decimal"
+      onFocus={(e) => { setText(shown); e.target.select(); }}
+      onBlur={() => setText(null)}
+      onChange={(e) => {
+        const t = e.target.value;
+        setText(t);
+        const n = parse(t);
+        if (!isNaN(n)) onValue(n);
+      }} />
+  );
+}
+const mixMoneyShown = (v) => (Number(v) ? Number(v).toLocaleString("en-US") : "");
+const mixPctShown = (p) => (p > 0 ? String(roundPct(p)) : "");
+const mixParsePct = (t) => {
+  const s = String(t || "").replace(/[%\s]/g, "");
+  if (!s) return 0;
+  return /^\d*\.?\d*$/.test(s) ? Math.min(100, Number(s) || 0) : NaN;
+};
+function InvestmentsEditor({ value, onChange }) {
+  const alloc = value;
+  const st = allocationStatus(alloc);
+  const typedTotal = Number(alloc.total) || 0;
+  const barBase = Math.max(st.total, st.allocated) || 1;
+  const statusColor = st.state === "ok" ? "#16A34A" : st.state === "over" ? "#EF4444" : st.state === "under" ? "#D97706" : "#94A3B8";
+  let statusText = "";
+  if (st.state === "ok") statusText = `מחולק במלואו: ${fmtMoney(st.allocated)} · 100%`;
+  else if (st.state === "under") statusText = st.allocated
+    ? `עוד לא שויכו ${fmtMoney(st.diff)} (${fmtPct(pctOf(st.diff, st.total))}) מתוך ${fmtMoney(st.total)}`
+    : `עוד לא נבחרו מסלולים ל-${fmtMoney(st.total)}`;
+  else if (st.state === "over") statusText = `המסלולים גבוהים מסכום ההשקעה ב-${fmtMoney(-st.diff)} (${fmtPct(pctOf(st.allocated, st.total))}). יש להוריד מהמסלולים או להגדיל את הסכום`;
   return (
     <div style={styles.invWrap}>
       <div style={styles.invHead}>
-        <span style={styles.fieldLabel}>מסלולי השקעה</span>
-        <span style={styles.invTotal}>סה״כ: {fmtMoney(total)}</span>
+        <span style={{ ...styles.fieldLabel, marginBottom: 0 }}>תמהיל השקעה</span>
       </div>
-      {rows.map((r, i) => {
+      <div style={styles.mixTotalRow}>
+        <span style={styles.mixTotalLabel}>סכום השקעה</span>
+        <MixNumberInput data-alloc-total="1" style={{ ...styles.input, ...styles.mixTotalInput }}
+          placeholder={st.allocated ? mixMoneyShown(st.allocated) : "$"}
+          value={alloc.total} display={mixMoneyShown} parse={parseMoneyInput}
+          onValue={(n) => onChange(setAllocationTotal(alloc, n))} aria-label="סכום השקעה" />
+      </div>
+      <div style={styles.mixBar} aria-hidden="true">
+        {alloc.rows.map((r) => (Number(r.amount) || 0) > 0 && (
+          <div key={r.track} title={`${r.track} ${fmtPct(pctOf(r.amount, st.total))}`}
+            style={{ width: `${((Number(r.amount) || 0) / barBase) * 100}%`, background: trackColor(r.track) }} />
+        ))}
+      </div>
+      {alloc.rows.map((r, i) => {
+        const amt = Number(r.amount) || 0;
+        const pct = pctOf(amt, st.total);
         const eligible = isCompoundEligible(r.track);
         return (
-          <div key={i} style={styles.invRow}>
+          <div key={r.track} style={{ ...styles.invRow, opacity: amt > 0 ? 1 : 0.85 }}>
             <div style={styles.invRowTop}>
-              <select style={{ ...styles.input, flex: "1 1 120px", minWidth: 0 }} value={r.track} onChange={(e) => update(i, { track: e.target.value })}>
-                <option value="">בחר מסלול…</option>
-                {TRACKS.map((t) => <option key={t}>{t}</option>)}
-              </select>
-              <input style={{ ...styles.input, width: 110 }} type="number" placeholder="סכום $" value={r.amount} onChange={(e) => update(i, { amount: e.target.value })} dir="ltr" />
-              <button style={styles.invRemove} onClick={() => removeRow(i)} title="הסר מסלול" aria-label="הסר">×</button>
+              <span style={styles.mixTrackName}>
+                <span style={{ ...styles.mixDot, background: trackColor(r.track) }} />{r.track}
+              </span>
+              <span style={styles.mixField}>
+                <MixNumberInput style={{ ...styles.input, ...styles.mixPctInput }} placeholder="0"
+                  value={pct} display={mixPctShown} parse={mixParsePct}
+                  disabled={typedTotal <= 0}
+                  title={typedTotal <= 0 ? "הזן סכום השקעה כדי לחלק באחוזים" : ""}
+                  onValue={(p) => onChange(setAllocationPct(alloc, i, p))} aria-label={`אחוז ל-${r.track}`} />
+                <span style={styles.mixUnit}>%</span>
+              </span>
+              <span style={styles.mixField}>
+                <span style={styles.mixUnit}>$</span>
+                <MixNumberInput data-alloc-amount="1" style={{ ...styles.input, ...styles.mixMoneyInput }} placeholder="0"
+                  value={r.amount} display={mixMoneyShown} parse={parseMoneyInput}
+                  onValue={(n) => onChange(setAllocationRow(alloc, i, { amount: n || "" }))} aria-label={`סכום ל-${r.track}`} />
+              </span>
             </div>
-            {eligible && (
-              <label style={styles.invCompound}>
-                <input type="checkbox" checked={!!r.compound} onChange={(e) => update(i, { compound: e.target.checked })} />
-                <span>מעוניין בריבית דריבית</span>
-              </label>
-            )}
+            {(st.state === "under" && st.allocated > 0 && typedTotal > 0) || (eligible && amt > 0) ? (
+              <div style={styles.mixRowFoot}>
+                {eligible && amt > 0 && (
+                  <label style={{ ...styles.invCompound, marginTop: 0 }}>
+                    <input type="checkbox" checked={!!r.compound} onChange={(e) => onChange(setAllocationRow(alloc, i, { compound: e.target.checked }))} />
+                    <span>מעוניין בריבית דריבית</span>
+                  </label>
+                )}
+                {st.state === "under" && st.allocated > 0 && typedTotal > 0 && (
+                  <button type="button" style={styles.mixFillBtn} onClick={() => onChange(fillAllocationRemainder(alloc, i))}>
+                    + היתרה ({fmtMoney(st.diff)})
+                  </button>
+                )}
+              </div>
+            ) : null}
           </div>
         );
       })}
-      <button style={styles.invAdd} onClick={addRow}>+ הוסף מסלול</button>
+      {statusText && <div style={{ ...styles.mixStatus, color: statusColor }}>{statusText}</div>}
+      {typedTotal <= 0 && st.allocated === 0 && (
+        <div style={styles.mixHint}>הזן סכום השקעה כדי לחלק אותו באחוזים, או הקלד סכום ליד כל מסלול.</div>
+      )}
     </div>
   );
 }
 
-// Investment split, edited in place in the lead card. Changes are held until
-// "שמור מסלולים" because a split is usually typed across several fields; the
+// Investment mix, edited in place in the lead card. Changes are held until
+// "שמור תמהיל" because a mix is usually typed across several fields; the
 // drawer asks before closing while there are unsaved changes.
 function InvestmentsInline({ lead, onSave, onDirty }) {
-  const saved = parseInvestments(lead);
+  const saved = allocationFromLead(lead);
   const savedKey = JSON.stringify(saved);
-  const [rows, setRows] = useState(saved);
-  // The stored split the rows were last loaded from; "dirty" means the user
+  const [alloc, setAlloc] = useState(saved);
+  // The stored mix the editor was last loaded from; "dirty" means the user
   // changed something since, not that the stored value moved underneath.
   const [baseKey, setBaseKey] = useState(savedKey);
   const [saving, setSaving] = useState(false);
-  const dirty = JSON.stringify(rows) !== baseKey;
+  const dirty = JSON.stringify(alloc) !== baseKey;
   // Pick up a change saved elsewhere ("גובה השקעה", another user, the 30-second
   // refresh) — but never while the user is in the middle of editing.
   useEffect(() => {
     if (savedKey === baseKey) return;
-    if (!dirty) setRows(JSON.parse(savedKey));
+    if (!dirty) setAlloc(JSON.parse(savedKey));
     if (!dirty) setBaseKey(savedKey);
   }, [savedKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { if (onDirty) onDirty(false); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const payload = allocationPayload(alloc);
   const save = async () => {
-    if (saving) return;
+    if (saving || !payload) return;
     setSaving(true);
-    const clean = rows.filter((r) => r.track && (Number(r.amount) || 0) > 0).map((r) => {
-      const o = { track: r.track, amount: Number(r.amount) || 0 };
-      if (isCompoundEligible(r.track)) o.compound = !!r.compound;
-      return o;
-    });
-    // An amount with no track chosen yet ("about $100K") is kept as the lead's
-    // total while no track has been picked, rather than dropped.
-    const loose = rows.filter((r) => !r.track && (Number(r.amount) || 0) > 0);
-    const next = {
-      ...lead,
-      investments: JSON.stringify(clean),
-      amount: clean.length ? investmentsTotal(clean) : investmentsTotal(loose), // aggregate total keeps KPIs/Kanban working
-      track: investmentsTracksLabel(clean), // comma-joined tracks for legacy display
-    };
+    const next = { ...lead, ...payload };
     try {
       await onSave(next);
-      const after = parseInvestments(next);
-      setRows(after);
+      const after = allocationFromLead(next);
+      setAlloc(after);
       setBaseKey(JSON.stringify(after));
     } finally {
       setSaving(false);
@@ -4424,13 +4576,14 @@ function InvestmentsInline({ lead, onSave, onDirty }) {
   };
   return (
     <div style={{ marginBottom: 18 }} id={`lead-tracks-${lead.id}`}>
-      <InvestmentsEditor rows={rows} onChange={setRows} />
+      <InvestmentsEditor value={alloc} onChange={setAlloc} />
       {dirty && (
         <div style={{ display: "flex", gap: 10 }}>
-          <button style={{ ...styles.saveBtn, flex: 1, opacity: saving ? 0.5 : 1 }} disabled={saving} onClick={save}>
-            {saving ? "שומר…" : "שמור מסלולים"}
+          <button style={{ ...styles.saveBtn, flex: 1, opacity: saving || !payload ? 0.5 : 1 }} disabled={saving || !payload} onClick={save}
+            title={payload ? "" : "המסלולים גבוהים מסכום ההשקעה"}>
+            {saving ? "שומר…" : "שמור תמהיל"}
           </button>
-          <button style={styles.cancelBtn} disabled={saving} onClick={() => { setRows(JSON.parse(savedKey)); setBaseKey(savedKey); }}>ביטול</button>
+          <button style={styles.cancelBtn} disabled={saving} onClick={() => { setAlloc(JSON.parse(savedKey)); setBaseKey(savedKey); }}>ביטול</button>
         </div>
       )}
     </div>
@@ -4508,16 +4661,19 @@ function ContactPill({ kind, value, href, external, canEdit, onCommit }) {
   );
 }
 
-// Read-only display of a lead's investment tracks, amounts, and payout mode.
+// Read-only display of a lead's investment mix: each track's amount, its share
+// of the total, and payout mode.
 function InvestmentsView({ lead }) {
-  const rows = parseInvestments(lead);
+  const rows = parseInvestments(lead).filter((r) => r.track);
   if (!rows.length) return null;
+  const st = allocationStatus(allocationFromLead(lead));
   return (
     <div style={styles.invViewWrap}>
-      <div style={styles.fieldLabel}>מסלולי השקעה</div>
+      <div style={styles.fieldLabel}>תמהיל השקעה</div>
       {rows.map((r, i) => (
         <div key={i} style={styles.invViewRow}>
-          <span style={styles.invViewTrack}>{r.track}</span>
+          <span style={styles.invViewTrack}><span style={{ ...styles.mixDot, background: trackColor(r.track) }} />{r.track}</span>
+          <span style={styles.mixViewPct}>{fmtPct(pctOf(r.amount, st.total))}</span>
           <span style={styles.invViewAmount}>{fmtMoney(r.amount)}</span>
           {isCompoundEligible(r.track) && (
             <span style={{ ...styles.invViewMode, color: r.compound ? KAPPA.teal : "#94A3B8" }}>
@@ -4526,6 +4682,9 @@ function InvestmentsView({ lead }) {
           )}
         </div>
       ))}
+      {st.state === "under" && (
+        <div style={{ ...styles.mixStatus, color: "#D97706" }}>עוד לא שויכו {fmtMoney(st.diff)} ({fmtPct(pctOf(st.diff, st.total))}) מתוך {fmtMoney(st.total)}</div>
+      )}
     </div>
   );
 }
@@ -4770,10 +4929,9 @@ function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, o
   );
 }
 const ARCHIVE_COLOR = "#94A3B8";
-// "גובה השקעה" in the lead card. With no track, or a single track, the amount
-// is typed right here (the single track's amount follows it); with the money
-// split across several tracks the figure is their sum, so clicking it takes
-// you to the tracks editor instead. Accepts 100000, 100,000, $100K or 1.5M.
+// "גובה השקעה" in the lead card, typed right here. When the money is split
+// across tracks, a new total keeps each track's percentage (see
+// setAllocationTotal). Accepts 100000, 100,000, $100K or 1.5M.
 const parseMoneyInput = (v) => {
   const t = String(v || "").replace(/[$,\s]/g, "").toUpperCase();
   if (!t) return 0;
@@ -4791,42 +4949,18 @@ function AmountDetail({ lead, canEdit, onSave }) {
   }, [err]);
   const label = "גובה השקעה";
   if (!canEdit) return <Detail label={label} value={fmtMoney(lead.amount)} />;
-  const rows = parseInvestments(lead);
-  const tracked = rows.filter((r) => r.track);
-  if (tracked.length >= 2) {
-    const jump = () => {
-      const el = document.getElementById(`lead-tracks-${lead.id}`);
-      if (!el) return;
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-      const input = el.querySelector('input[type="number"]');
-      if (input) setTimeout(() => input.focus(), 350);
-    };
-    return (
-      <div style={styles.detail}>
-        <div style={styles.detailLabel}>{label}</div>
-        <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
-          <button type="button" className="inline-date" style={styles.inlineDateBtn} onClick={jump}
-            title="הסכום מחושב מכל המסלולים. לחץ לעריכת המסלולים">
-            <span>{fmtMoney(lead.amount)}</span>
-            <Pencil size={12} className="inline-date-icon" style={{ opacity: 0.4, flexShrink: 0 }} />
-          </button>
-        </div>
-        <div style={styles.detailSub}>סכום של {tracked.length} מסלולים</div>
-      </div>
-    );
-  }
+  const alloc = allocationFromLead(lead);
+  const st = allocationStatus(alloc);
+  const tracked = alloc.rows.filter((r) => (Number(r.amount) || 0) > 0);
   const commit = (v) => {
     const n = parseMoneyInput(v);
     if (isNaN(n)) { setErr("סכום לא תקין, לא נשמר"); return; }
     if (n === (Number(lead.amount) || 0)) return;
-    if (tracked.length === 1) {
-      const t = tracked[0];
-      const row = { track: t.track, amount: n };
-      if (isCompoundEligible(t.track)) row.compound = !!t.compound;
-      onSave({ ...lead, investments: JSON.stringify([row]), amount: n, track: investmentsTracksLabel([row]) });
-    } else {
-      onSave({ ...lead, amount: n || "" });
-    }
+    if (!tracked.length) { onSave({ ...lead, amount: n || "" }); return; }
+    if (!n) { setErr("יש כסף במסלולים, אז הסכום לא נמחק. אפשר לנקות אותם בתמהיל"); return; }
+    const payload = allocationPayload(setAllocationTotal(alloc, n));
+    if (!payload) { setErr("המסלולים גבוהים מהסכום, לא נשמר"); return; }
+    onSave({ ...lead, ...payload });
   };
   return (
     <div style={styles.detail}>
@@ -4834,6 +4968,11 @@ function AmountDetail({ lead, canEdit, onSave }) {
       <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
         <InlineText value={Number(lead.amount) ? fmtMoney(lead.amount) : ""} placeholder="הזן סכום" onCommit={commit} />
       </div>
+      {tracked.length > 0 && (
+        <div style={styles.detailSub}>
+          מחולק ל-{tracked.length} {tracked.length === 1 ? "מסלול" : "מסלולים"}{st.state === "under" ? ` · ${fmtMoney(st.diff)} לא שויכו` : ""}
+        </div>
+      )}
       {err && <div style={{ ...styles.contactErr, textAlign: "inherit" }}>{err}</div>}
     </div>
   );
@@ -5431,7 +5570,7 @@ function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
     // assignable owner here.
     owner: owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : ((session && session.email) || ""),
   });
-  const [invRows, setInvRows] = useState([{ track: "", amount: "", compound: false }]);
+  const [invAlloc, setInvAlloc] = useState(() => allocationFromRows([], ""));
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") onClose(); };
@@ -5454,22 +5593,13 @@ function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
   }, [leads, f.phone, f.email, f.name]);
   // A lead created straight into "מתלבט" needs its follow-up date, as on a move.
   const followUpOk = f.stage !== "future" || !!parseDMY(f.next_call);
-  const valid = f.name.trim().length > 0 && emailOk && phoneOk && followUpOk;
+  const mixOk = allocationStatus(invAlloc).state !== "over";
+  const valid = f.name.trim().length > 0 && emailOk && phoneOk && followUpOk && mixOk;
   const submit = async () => {
     setSaving(true);
     // Same cleanup/aggregation as the lead editor, so a lead created here
     // looks and behaves identically to one edited afterwards.
-    const clean = invRows.filter((r) => r.track && (Number(r.amount) || 0) > 0).map((r) => {
-      const o = { track: r.track, amount: Number(r.amount) || 0 };
-      if (isCompoundEligible(r.track)) o.compound = !!r.compound;
-      return o;
-    });
-    const payload = {
-      ...f,
-      investments: JSON.stringify(clean),
-      amount: investmentsTotal(clean),
-      track: investmentsTracksLabel(clean),
-    };
+    const payload = { ...f, ...allocationPayload(invAlloc) };
     await onSave(payload);
     setSaving(false);
   };
@@ -5508,7 +5638,7 @@ function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
             <Field label="גורם מפנה"><input style={styles.input} value={f.referrer} onChange={(e) => set("referrer", e.target.value)} /></Field>
           </div>
           <OwnerField value={f.owner} owners={owners} onChange={(v) => set("owner", v)} />
-          <InvestmentsEditor rows={invRows} onChange={setInvRows} />
+          <InvestmentsEditor value={invAlloc} onChange={setInvAlloc} />
           <div style={styles.fieldRow}>
             <Field label="שלב">
               <select style={styles.input} value={f.stage} onChange={(e) => set("stage", e.target.value)}>
@@ -5971,6 +6101,21 @@ const styles = {
   invViewRow: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #EEF3F5" },
   invViewTrack: { flex: 1, fontSize: 14, fontWeight: 600, color: KAPPA.ink },
   invViewAmount: { fontSize: 14, fontWeight: 700, color: KAPPA.ink, direction: "ltr" },
+  mixTotalRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 10 },
+  mixTotalLabel: { fontSize: 13.5, fontWeight: 700, color: KAPPA.ink, flexShrink: 0 },
+  mixTotalInput: { flex: 1, minWidth: 0, fontWeight: 700, textAlign: "left" },
+  mixBar: { display: "flex", height: 10, borderRadius: 6, overflow: "hidden", background: "#EEF2F4", marginBottom: 10 },
+  mixTrackName: { flex: "1 1 110px", minWidth: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 14, fontWeight: 600, color: KAPPA.ink },
+  mixDot: { width: 9, height: 9, borderRadius: 5, flexShrink: 0, display: "inline-block", marginInlineEnd: 6 },
+  mixField: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 },
+  mixUnit: { fontSize: 13, fontWeight: 700, color: "#94A3B8" },
+  mixPctInput: { width: 62, padding: "9px 8px", textAlign: "left" },
+  mixMoneyInput: { width: 104, padding: "9px 8px", textAlign: "left" },
+  mixRowFoot: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8, flexWrap: "wrap" },
+  mixFillBtn: { padding: "4px 10px", borderRadius: 7, border: `1px dashed ${KAPPA.teal}`, background: "#fff", color: KAPPA.teal, fontSize: 12, fontWeight: 700, fontFamily: FONT, cursor: "pointer", marginInlineStart: "auto" },
+  mixStatus: { fontSize: 13, fontWeight: 700, marginTop: 4 },
+  mixHint: { fontSize: 12.5, color: "#94A3B8", marginTop: 4 },
+  mixViewPct: { fontSize: 13, fontWeight: 700, color: "#64748B", direction: "ltr", minWidth: 44, textAlign: "left" },
   invViewMode: { fontSize: 12, fontWeight: 600, minWidth: 78, textAlign: "left" },
   expandBtn: { width: "100%", padding: "8px", marginTop: 4, borderRadius: 8, border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.teal, fontWeight: 700, fontSize: 12.5, fontFamily: FONT, cursor: "pointer" },
   callDotBig: { display: "inline-block", width: 9, height: 9, borderRadius: "50%", marginLeft: 7, verticalAlign: "middle" },
