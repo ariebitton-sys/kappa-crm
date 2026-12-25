@@ -3,9 +3,9 @@ import {
   LayoutDashboard, Users, Plus, X, Phone, Mail, Search,
   TrendingUp, Clock, CheckCircle2, ChevronLeft,
   ArrowLeft, Target, Wallet, CalendarClock,
-  Sparkles, DollarSign, RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
+  RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
   Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send, Lock,
-  MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus, History, ArrowRight
+  MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus
 } from "lucide-react";
 
 // ============ API ============
@@ -320,7 +320,6 @@ function parseTasks(lead) {
   }
   return Array.isArray(raw) ? raw.filter((t) => t && t.title) : [];
 }
-const openTasks = (lead) => parseTasks(lead).filter((t) => !t.done);
 const newTaskId = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 
 // ---- next_call <-> call tasks -----------------------------------------------
@@ -724,8 +723,9 @@ function parseNotes(summary) {
 const noteEntries = (summary) => parseNotes(summary).reverse(); // newest first
 const lastNote = (summary) => { const n = noteEntries(summary)[0]; return n ? n.text.replace(/\s*\n\s*/g, " ") : ""; };
 const noteRaw = (n) => (n.date ? `[${n.date}${n.by ? ` · ${n.by}` : ""}] ${n.text}` : n.text);
-// A line inside a note that looks like a stamp would split it in two on the way back.
-const noteBody = (text) => String(text || "").trim().replace(/\r/g, "").replace(/\n\[(?=\d{1,2}[/.])/g, "\n (");
+// A line inside a note that looks like a stamp would split it in two on the way
+// back, so it gets a leading space.
+const noteBody = (text) => String(text || "").trim().replace(/\r/g, "").replace(/\n\[(?=\d{1,2}[/.])/g, "\n [");
 const newNote = (text, by) => noteRaw({ date: todayStr(), by: String(by || "").replace(/[\[\]\n·]/g, " ").trim(), text: noteBody(text) });
 const withNote = (summary, raw) => { const cur = String(summary || "").trim(); return cur ? `${cur}\n${raw}` : raw; };
 
@@ -762,6 +762,16 @@ const parseDMY = (s) => {
   if (!m) return null;
   const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
   return isNaN(d.getTime()) ? null : d;
+};
+// An hour as "14:30". The sheet may hand it back as a fraction of a day.
+const clockText = (v) => {
+  const s = String(v === null || v === undefined ? "" : v).trim(), n = Number(s);
+  if (s && !isNaN(n) && n >= 0 && n < 1) {
+    const min = Math.round(n * 1440) % 1440;
+    return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+  }
+  const m = s.match(/^(\d{1,2}):(\d{2})/);
+  return m ? `${m[1].padStart(2, "0")}:${m[2]}` : "";
 };
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const fmtDMY = (d) => {
@@ -1052,13 +1062,17 @@ export default function App() {
     routeRef.current = r;
     setRoute(r);
   }, []);
+  // Set while the app itself steps back to close a window, so that step isn't
+  // mistaken for the person pressing "back".
+  const ownStep = useRef(0);
   useEffect(() => {
     const onBack = () => {
-      const cur = routeRef.current, next = readRoute();
+      const cur = routeRef.current, next = readRoute(), own = ownStep.current > 0;
+      ownStep.current = 0;
       const stay = () => window.history.pushState({ inApp: true }, "", routeUrl(cur));
-      if (promptRef.current) { setPrompt(null); stay(); return; }
-      const closing = (cur.lead && next.lead !== cur.lead) || (cur.add && !next.add);
-      if (closing && leaveGuard.current && !leaveGuard.current()) { stay(); return; }
+      if (!own && promptRef.current) { setPrompt(null); stay(); return; }
+      const leaving = (cur.lead && next.lead !== cur.lead) || (cur.add && !next.add);
+      if (!own && leaving && leaveGuard.current && !leaveGuard.current()) { stay(); return; }
       routeRef.current = next;
       setRoute(next);
     };
@@ -1072,8 +1086,8 @@ export default function App() {
   // Closing a window returns to where it was opened from, so "back" doesn't
   // reopen it; a window opened straight from a link just closes.
   const closeWindow = useCallback(() => {
-    leaveGuard.current = null;
-    if (window.history.state && window.history.state.inApp) window.history.back();
+    if (Date.now() - ownStep.current < 500) return; // already on its way (a double tap)
+    if (window.history.state && window.history.state.inApp) { ownStep.current = Date.now(); window.history.back(); }
     else goTo({}, { replace: true });
   }, [goTo]);
 
@@ -1233,7 +1247,7 @@ export default function App() {
     lastLoad.current = askedAt;
     try {
       const data = await callServer(API.leads);
-      store.refresh((data.leads || []).filter((l) => l && l.id !== undefined && l.id !== "").map((l) => ({ ...l, id: String(l.id) })), askedAt);
+      store.refresh((data.leads || []).filter((l) => l && l.id !== undefined && l.id !== "").map((l) => ({ ...l, id: String(l.id), meeting_time: clockText(l.meeting_time) })), askedAt);
       setServerTick((t) => t + 1);
       setStatus("ready");
     } catch {
@@ -1751,7 +1765,7 @@ export default function App() {
       )}
       {ready && route.add && canEdit && (
         <AddLead onClose={closeWindow} guard={leaveGuard} onSave={addLead} leads={shown} session={session} owners={owners} myName={myName}
-          onOpenLead={(l) => { leaveGuard.current = null; goTo({ lead: l.id }, { replace: true }); }} />
+          onOpenLead={(l) => goTo({ lead: l.id }, { replace: true })} />
       )}
 
       {promptLead && prompt.kind === "journey" && (
@@ -3081,13 +3095,9 @@ function BottomNavItem({ icon, label, active, onClick }) {
   );
 }
 
-// ============ Dashboard ============
 // ============ Analytics ============
 // Stage-transition events and campaign costs both live in the Leads
 // spreadsheet and are fetched together from /crm/stats.
-
-// Events carry "DD/MM/YYYY HH:MM"; parseDMY only needs the date part.
-const parseStamp = (s) => parseDMY(String(s || "").split(" ")[0]);
 
 const RANGES = [
   { id: "30", label: "30 יום" },
@@ -4251,7 +4261,7 @@ function LeadCard({ lead, stage, onClick, onDragStart, dragging, canDrag, canEdi
 // (domain check); this screen decides what each person can do inside it and who
 // can be assigned leads and tasks.
 function UsersAdmin({ session, flash, leads }) {
-  const { rows, state, save, remove, reload, me, isAdmin } = useUsers();
+  const { rows, state, save, remove, me, isAdmin } = useUsers();
   const [form, setForm] = useState({ email: "", name: "", role: "sales" });
   const [busy, setBusy] = useState("");
   const [saving, setSaving] = useState(false);
@@ -4917,7 +4927,7 @@ function InvestmentsEditor({ value, onChange, bare }) {
         const pct = pctOf(amt, st.total);
         const eligible = isCompoundEligible(r.track);
         return (
-          <div key={r.track} style={{ ...styles.invRow, opacity: amt > 0 ? 1 : 0.85 }}>
+          <div key={r.track} style={styles.invRow}>
             <div style={styles.invRowTop}>
               <span style={styles.mixTrackName}>
                 <span style={{ ...styles.mixDot, background: trackColor(r.track) }} />{r.track}
@@ -5184,14 +5194,18 @@ function LeadDrawer({ lead, onClose, guard, onMove, onSave, onChangeTasks, onReq
   // Every field saves in place, so what a stray click could lose is only what
   // is still being typed: a note, a task, an investment split, a transcript.
   const [dirty, setDirty] = useState({});
-  const mark = useCallback((what, on) => setDirty((d) => (!!d[what] === !!on ? d : { ...d, [what]: !!on })), []);
+  const typing = useRef({});
+  const mark = useCallback((what, on) => {
+    typing.current = { ...typing.current, [what]: !!on };
+    setDirty((d) => (!!d[what] === !!on ? d : { ...d, [what]: !!on }));
+  }, []);
   const unsaved = Object.keys(dirty).filter((k) => dirty[k]);
   const [asking, setAsking] = useState(false);
   const requestClose = () => { if (unsaved.length) setAsking(true); else onClose(); };
   useEffect(() => {
-    guard.current = () => { if (!unsaved.length) return true; setAsking(true); return false; };
+    guard.current = () => { if (!Object.values(typing.current).some(Boolean)) return true; setAsking(true); return false; };
     return () => { guard.current = null; };
-  });
+  }, [guard]);
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") requestClose(); };
     window.addEventListener("keydown", onKey);
@@ -5329,7 +5343,7 @@ function LeadDrawer({ lead, onClose, guard, onMove, onSave, onChangeTasks, onReq
         </div>
         {asking && (
           <LeavePrompt what={`יש כאן ${unsaved.map((k) => ({ notes: "הערה", task: "משימה", mix: "חלוקה למסלולים", transcript: "תמלול" }[k])).join(", ")} שעוד לא נשמרו.`}
-            onStay={() => setAsking(false)} onLeave={() => { setAsking(false); setDirty({}); guard.current = null; onClose(); }} />
+            onStay={() => setAsking(false)} onLeave={onClose} />
         )}
       </div>
     </div>
@@ -5438,7 +5452,7 @@ function DateDetail({ label, value, canEdit, onCommit }) {
 // Google calendar (an hour long, on Israel time).
 function MeetingTimes({ lead, canEdit, onSave, session }) {
   const d = parseDMY(lead.meeting_date);
-  const time = /^\d{2}:\d{2}$/.test(String(lead.meeting_time || "")) ? lead.meeting_time : "";
+  const time = clockText(lead.meeting_time);
   const p = (n) => String(n).padStart(2, "0");
   const day = (x) => `${x.getFullYear()}${p(x.getMonth() + 1)}${p(x.getDate())}`;
   let when = "";
@@ -5908,10 +5922,12 @@ function AddLead({ onClose, guard, onSave, onOpenLead, leads = [], session, owne
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
   const dirty = !!note.trim() || Object.keys(blank).some((k) => f[k] !== blank[k]) || allocationStatus(alloc).allocated > 0 || Number(alloc.total) > 0;
   const requestClose = () => { if (dirty && !saving) setAsking(true); else onClose(); };
+  const typing = useRef(false);
+  typing.current = dirty && !saving;
   useEffect(() => {
-    guard.current = () => { if (!dirty || saving) return true; setAsking(true); return false; };
+    guard.current = () => { if (!typing.current) return true; setAsking(true); return false; };
     return () => { guard.current = null; };
-  });
+  }, [guard]);
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") requestClose(); };
     window.addEventListener("keydown", onKey);
@@ -5995,7 +6011,7 @@ function AddLead({ onClose, guard, onSave, onOpenLead, leads = [], session, owne
           )}
           <MainBtn style={{ width: "100%", marginTop: 6 }} disabled={!!missing || saving} onClick={submit}>{saving ? "שומר…" : missing || "הוסף ליד"}</MainBtn>
         </div>
-        {asking && <LeavePrompt what="הפרטים של הליד החדש עוד לא נשמרו." onStay={() => setAsking(false)} onLeave={() => { setAsking(false); guard.current = null; onClose(); }} />}
+        {asking && <LeavePrompt what="הפרטים של הליד החדש עוד לא נשמרו." onStay={() => setAsking(false)} onLeave={onClose} />}
       </div>
     </div>
   );
@@ -6023,8 +6039,17 @@ function OwnerField({ value, owners, onChange }) {
   );
 }
 
+// The label is tied to the first box under it, so tapping it lands in the box
+// and a screen reader says what the box is for.
 function Field({ label, children }) {
-  return <div style={styles.field}><label style={styles.fieldLabel}>{label}</label>{children}</div>;
+  const id = React.useId();
+  let tied = false;
+  const inside = React.Children.map(children, (c) => {
+    if (tied || !React.isValidElement(c) || !["input", "select", "textarea"].includes(c.type)) return c;
+    tied = true;
+    return React.cloneElement(c, { id: c.props.id || id });
+  });
+  return <div style={styles.field}><label style={styles.fieldLabel} htmlFor={tied ? id : undefined}>{label}</label>{inside}</div>;
 }
 
 // Native date picker that stores/reads dd/mm/yyyy so the sheet + logic stay unchanged.
@@ -6168,6 +6193,9 @@ const css = `
     .dash-grid { grid-template-columns: 1fr !important; }
     .lead-drawer { width: 100vw !important; max-width: 100vw !important; }
     .work-snooze-text { display: none; }
+    .work-name { min-height: 36px; }
+    .inline-date, .inline-date select { min-height: 36px; }
+    label:has(> input[type="checkbox"]) { min-height: 36px; }
     .work-btns { gap: 6px !important; }
     .work-btns > * { padding: 8px 10px !important; min-height: 44px !important; }
     .work-btns > a svg { display: none; }
@@ -6220,12 +6248,12 @@ const styles = {
   taskMiniMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 2 },
   taskMiniEditRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "5px 12px", fontSize: 14, color: KAPPA.sub, marginTop: 5},
   taskLate: { fontSize: 14, fontWeight: 700, color: "#B91C1C", background: "#FEF2F2", borderRadius: 6, padding: "2px 7px" },
-  taskDelete: { border: "none", background: "transparent", color: KAPPA.sub, fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "4px 8px" },
+  taskDelete: { border: "none", background: "transparent", color: KAPPA.sub, fontSize: 22, lineHeight: 1, cursor: "pointer", padding: 0, minWidth: 36, minHeight: 36 },
   histRow: { display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 0", borderBottom: "1px solid #EEF2F6" },
   histDot: { width: 9, height: 9, borderRadius: "50%", marginTop: 6, flexShrink: 0 },
   histMain: { display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" },
   histFrom: { fontSize: 14, color: KAPPA.sub, fontWeight: 600 },
-  histArrow: { fontSize: 14, color: "#CBD5E1" },
+  histArrow: { fontSize: 14, color: KAPPA.sub },
   histTo: { fontSize: 14, fontWeight: 700 },
   histMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 3 },
   histEmpty: { fontSize: 14, color: KAPPA.sub, padding: "4px 0" },
@@ -6257,8 +6285,8 @@ const styles = {
   addBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px", borderRadius: 11, background: KAPPA.action, color: "#fff", border: "none", cursor: "pointer", fontSize: 14.5, fontWeight: 700, fontFamily: FONT },
   main: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
   topbar: { height: 66, background: "#fff", borderBottom: "1px solid #EAEEF3", display: "flex", alignItems: "center", gap: 12, padding: "0 26px", flexShrink: 0 },
-  searchWrap: { display: "flex", alignItems: "center", gap: 9, background: "#F4F6F9", borderRadius: 10, padding: "9px 14px", flex: 1, maxWidth: 520, minWidth: 0, position: "relative" },
-  search: { border: "none", background: "transparent", outline: "none", fontSize: 16, flex: 1, minWidth: 0, fontFamily: FONT, color: KAPPA.ink },
+  searchWrap: { display: "flex", alignItems: "center", gap: 9, background: "#F4F6F9", borderRadius: 10, padding: "0 14px", flex: 1, maxWidth: 520, minWidth: 0, position: "relative" },
+  search: { border: "none", background: "transparent", outline: "none", fontSize: 16, padding: 0, height: 44, flex: 1, minWidth: 0, fontFamily: FONT, color: KAPPA.ink },
   searchClear: { width: 24, height: 24, borderRadius: "50%", border: "none", background: "#E2E8F0", color: KAPPA.sub, display: "grid", placeItems: "center", cursor: "pointer", padding: 0, flexShrink: 0 },
   refreshBtn: { width: 38, height: 38, borderRadius: 9, border: "1px solid #EAEEF3", background: "#fff", display: "grid", placeItems: "center", cursor: "pointer", color: KAPPA.graphite },
   dueBadge: { display: "flex", alignItems: "center", gap: 9, background: "#fff", color: KAPPA.sub, padding: "8px 13px", borderRadius: 9, fontSize: 15, fontWeight: 700, border: "1px solid #E2E8F0", cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
@@ -6308,7 +6336,7 @@ const styles = {
   addCampaignRow: { display: "flex", gap: 10, alignItems: "center", margin: "4px 26px 18px", maxWidth: 520 },
   addCampaignInput: { flex: 1, minWidth: 0, width: "auto", padding: "12px 15px", borderRadius: 10, border: "1.5px solid #E2E8F0", fontSize: 15, fontFamily: FONT, color: KAPPA.ink, background: "#fff", transition: "all .15s" },
   addCampaignBtn: { flexShrink: 0, width: "auto", padding: "12px 26px", borderRadius: 10, background: KAPPA.action, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
-  campName: { background: "none", border: "none", padding: 0, fontSize: 15.5, fontWeight: 700, color: KAPPA.ink, cursor: "pointer", fontFamily: FONT, textAlign: "right" },
+  campName: { background: "none", border: "none", padding: "8px 0", margin: "-8px 0", minWidth: 40, fontSize: 15.5, fontWeight: 700, color: KAPPA.ink, cursor: "pointer", fontFamily: FONT, textAlign: "right" },
   campMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 4 },
   notifLabel: { fontSize: 17, fontWeight: 700, color: KAPPA.ink },
   notifGroupHead: { background: KAPPA.tealSoft, borderBottom: `2px solid ${KAPPA.teal}`, padding: "16px 26px", display: "flex", alignItems: "center", gap: 10 },
@@ -6409,7 +6437,6 @@ const styles = {
   invRow: { background: "#fff", border: "1px solid #EEF2F4", borderRadius: 10, padding: 10, marginBottom: 8 },
   invRowTop: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" },
   invCompound: { display: "flex", alignItems: "center", gap: 7, marginTop: 9, fontSize: 14, color: KAPPA.ink, cursor: "pointer" },
-  invViewWrap: { marginTop: 16, background: "#F8FBFC", border: "1px solid #E8EEF0", borderRadius: 12, padding: 14 },
   invViewRow: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #EEF3F5" },
   invViewTrack: { flex: 1, fontSize: 14, fontWeight: 600, color: KAPPA.ink },
   invViewAmount: { fontSize: 14, fontWeight: 700, color: KAPPA.ink, direction: "ltr" },
@@ -6436,7 +6463,7 @@ const styles = {
   colDot: { width: 9, height: 9, borderRadius: "50%" },
   colTitle: { fontSize: 14.5, fontWeight: 700, color: KAPPA.ink, flex: 1 },
   colCount: { fontSize: 14, fontWeight: 700, color: KAPPA.sub, background: "#fff", borderRadius: 20, padding: "2px 9px" },
-  colSum: { fontSize: 14, color: KAPPA.action, fontWeight: 700, padding: "0 8px 8px", fontVariantNumeric: "tabular-nums" },
+  colSum: { fontSize: 14, color: KAPPA.tealDark, fontWeight: 700, padding: "0 8px 8px", fontVariantNumeric: "tabular-nums" },
   colBody: { display: "flex", flexDirection: "column", gap: 9, overflowY: "auto", flex: 1 },
   emptyCol: { textAlign: "center", fontSize: 14, color: KAPPA.sub, padding: "20px 0" },
   leadCard: { background: "#fff", borderRadius: 11, padding: "12px 13px", cursor: "pointer", borderRight: "3px solid", boxShadow: "0 1px 2px rgba(0,0,0,0.05)", transition: "all .15s" },
@@ -6470,7 +6497,7 @@ const styles = {
   contactCell: { flex: "1 1 140px", minWidth: 0, position: "relative", display: "flex", flexDirection: "column" },
   contactInput: { fontFamily: FONT, fontSize: 14, fontWeight: 600, padding: "10px 12px", borderRadius: 10, border: `1.5px solid ${KAPPA.teal}`, color: KAPPA.ink, background: "#fff", width: "100%", minWidth: 0, textAlign: "center" },
   contactAdd: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "10px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px dashed ${KAPPA.teal}88`, fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: FONT, minHeight: 44 },
-  contactEditBtn: { position: "absolute", left: 6, top: 6, width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 8, border: "none", background: "transparent", color: KAPPA.tealDark, opacity: 0.6, cursor: "pointer" },
+  contactEditBtn: { position: "absolute", left: 6, top: 4, width: 36, height: 36, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 8, border: "none", background: "transparent", color: KAPPA.tealDark, opacity: 0.75, cursor: "pointer" },
   contactErr: { color: "#B42318", fontSize: 14, fontWeight: 600, marginTop: 5, textAlign: "center" },
   drawerNameInput: { fontSize: 20, fontWeight: 800, textAlign: "right", padding: "6px 10px" },
   noteEditIcon: { position: "absolute", left: 6, top: 6, width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 7, border: "none", background: "transparent", color: KAPPA.sub, cursor: "pointer" },
