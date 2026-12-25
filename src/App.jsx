@@ -266,7 +266,7 @@ const NOTIFICATIONS = [
   { id: "daily_calls", label: "שיחות להיום", group: "התראות יומיות", on: true },
   { id: "daily_tasks", label: "משימות להיום", group: "התראות יומיות", on: true },
   { id: "daily_overdue", label: "פיגורים", group: "התראות יומיות" },
-  { id: "meeting_reminder", label: "תזכורת לפגישה מחר", group: "התראות יומיות" },
+  { id: "meeting_reminder", label: "פגישות היום ומחר", group: "התראות יומיות" },
   { id: "weekly_stuck", label: "לידים תקועים", group: "התראות שבועיות" },
   { id: "weekly_summary", label: "סיכום שבועי", group: "התראות שבועיות" },
 ];
@@ -770,8 +770,10 @@ const clockText = (v) => {
     const min = Math.round(n * 1440) % 1440;
     return `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
   }
-  const m = s.match(/^(\d{1,2}):(\d{2})/);
-  return m ? `${m[1].padStart(2, "0")}:${m[2]}` : "";
+  const m = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap])?/i);
+  if (!m) return "";
+  const h = m[3] ? (Number(m[1]) % 12) + (m[3].toLowerCase() === "p" ? 12 : 0) : Number(m[1]);
+  return `${String(h).padStart(2, "0")}:${m[2]}`;
 };
 const startOfToday = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const fmtDMY = (d) => {
@@ -1042,7 +1044,8 @@ export default function App() {
   const flash = (msg, kind = "ok", action = null) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast({ msg, kind, action });
-    toastTimer.current = setTimeout(() => setToast(null), kind === "err" && action ? 15000 : action ? 7000 : kind === "err" ? 5000 : 3200);
+    // "busy" stays until the next message replaces it.
+    toastTimer.current = setTimeout(() => setToast(null), kind === "busy" ? 90000 : kind === "err" && action ? 15000 : action ? 7000 : kind === "err" ? 5000 : 3200);
   };
 
   // ---- Where we are ----
@@ -1340,9 +1343,9 @@ export default function App() {
   // Who an automatically created task belongs to — the same default the task
   // form uses (Ofer, else whoever is signed in).
   const autoOwner = () => (owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : myEmail);
-  const tellAssignee = (task, leadName) => {
+  const tellAssignee = (task, lead) => {
     if (!task || !task.owner || String(task.owner).toLowerCase() === myEmail) return;
-    notify("task_assigned", { to: task.owner, task_title: task.title, lead_name: leadName || "", due: task.due });
+    notify("task_assigned", { to: task.owner, task_title: task.title, due: task.due, lead_id: String(lead.id), lead_name: lead.name || "" });
   };
   const sendFields = (id) => async (loads) => {
     const body = { id, ...Object.assign({}, ...loads.map((x) => x.fields)) };
@@ -1387,8 +1390,8 @@ export default function App() {
       return false;
     }
     const name = patch.name || before.name;
-    (opts.tell || []).forEach((t) => tellAssignee(t, name));
-    if (sync.created && !opts.tell) tellAssignee(sync.created, name);
+    (opts.tell || []).forEach((t) => tellAssignee(t, { id, name }));
+    if (sync.created && !opts.tell) tellAssignee(sync.created, { id, name });
     if (!opts.quiet) {
       flash(opts.message || (sync.created ? `נשמר · נוצרה משימת שיחה ל-${sync.created.due}`
         : sync.extra.next_call !== undefined ? (sync.extra.next_call ? `נשמר · השיחה הבאה: ${sync.extra.next_call}` : "נשמר · אין שיחה הבאה") : "נשמר"), "ok", opts.action || null);
@@ -1397,7 +1400,7 @@ export default function App() {
     // owner untouched, or clears it, is not a handover worth an email.
     const newOwner = String(patch.owner || "").trim().toLowerCase();
     if (newOwner && newOwner !== String(before.owner || "").trim().toLowerCase()) {
-      notify("owner_changed", { to: newOwner, lead_name: name || "", campaign: patch.campaign || before.campaign || "", amount: patch.amount || before.amount || "" });
+      notify("owner_changed", { to: newOwner, lead_id: String(id), lead_name: name || "", campaign: patch.campaign || before.campaign || "", amount: patch.amount || before.amount || "" });
     }
     return true;
   };
@@ -1451,26 +1454,47 @@ export default function App() {
       Object.assign(patch, { journey_stage: 1, journey_done: 0 });
       Object.assign(body, { journey_stage: 0, journey_done: 0 });
     }
+    const label = stageOf(stage).label;
+    let unsent = "";
+    if (journey) flash(`שולח מייל ל${dash(before.name)}…`, "busy");
     try {
-      await store.save(id, patch, { send: async () => { const out = await callServer(API.stage, body); if (out && out.ok === false) throw new Error(out.reason || "refused"); } });
-    } catch {
-      flash("השלב לא נשמר, והליד חזר למקומו", "err", { label: "לנסות שוב", run: () => commitMove(id, stage, { fields, journey, since, message, undo }) });
+      await store.save(id, patch, { send: async () => {
+        const out = await callServer(API.stage, body);
+        if (out && out.ok === false) throw new Error(out.reason || "refused");
+        if (!out || out.mail !== false) return {};
+        // The lead moved but nothing reached the investor, so the journey stays
+        // where it was.
+        unsent = out.reason || "failed";
+        return { journey_stage: before.journey_stage || 0, journey_done: before.journey_done || 0 };
+      } });
+    } catch (e) {
+      const gone = !!e && e.message === "not_found";
+      // With an email involved, no answer doesn't mean it didn't go out. Trying
+      // again is safe: the server doesn't send the same email twice.
+      flash(gone ? "הליד כבר לא קיים במערכת" : journey ? "לא הגיעה תשובה מהשרת. אפשר לנסות שוב, והמייל לא יישלח פעמיים" : "השלב לא נשמר, והליד חזר למקומו", "err",
+        gone ? null : { label: "לנסות שוב", run: () => commitMove(id, stage, { fields, journey, since, message, undo }) });
+      if (gone || journey) loadLeads(true);
       return false;
     }
     if (from !== stage) {
       setStatsData((d) => ({ ...d, events: d.events.concat([{ event_id: `${Date.now()}-${id}`, lead_id: String(id), lead_name: before.name || "", from_stage: from, to_stage: stage, changed_at: todayStr(), changed_by: (session && session.email) || "" }]) }));
       const EVENT = { interested: "lead_interested", closed: "lead_closed", lost: "lead_lost" };
-      if (EVENT[stage] && !since) notify(EVENT[stage], { lead_id: String(id), lead_name: before.name || "", campaign: before.campaign || "", amount: patch.amount || before.amount || "" });
+      if (EVENT[stage] && !since) notify(EVENT[stage], { lead_id: String(id), lead_name: before.name || "", campaign: before.campaign || "", amount: patch.amount || before.amount || "", reason: fields.lost_reason || "" });
       if (stage === "closed" || from === "closed") {
         // Leave the undo window time to pass before the referral-fee rule looks.
         recentMoves.current[id] = Date.now();
         setTimeout(() => loadLeads(true), RECENT_MOVE_MS + 500);
       }
     }
+    if (unsent) {
+      flash(`${from !== stage ? `הליד עבר ל"${label}", אבל המייל` : "המייל"} לא נשלח${unsent === "no_email" ? ". כתובת המייל לא תקינה" : ""}`, "err",
+        { label: "לנסות שוב", run: () => setPrompt({ kind: "journey", id }) });
+      return true;
+    }
     const back = !journey && undo && from !== stage
       ? { label: "בטל", run: () => commitMove(id, from, { undo: false, since: before.stage_since || before.created_at || "", message: `הליד חזר ל"${stageOf(from).label}"`,
           fields: Object.fromEntries(Object.keys(fields).map((k) => [k, before[k] == null ? "" : before[k]])) }) } : null;
-    if (message !== null) flash(message || `הליד עבר ל"${stageOf(stage).label}"`, "ok", back);
+    if (message !== null) flash(message || `הליד עבר ל"${label}"`, "ok", back);
     return true;
   };
   // Into "מתלבט", with the date to come back to the lead. The date goes through
@@ -1482,18 +1506,34 @@ export default function App() {
       await updateLead(id, { next_call: date }, { message: `הליד עבר ל"${stageOf("future").label}" · לחזור אליו ב${fmtDay(parseDMY(date))}` });
     }
   };
-  // Email n to an investor whose journey is under way.
-  const sendJourneyStep = async (lead, n) => {
+  // Email n to an investor whose journey is under way; `again` sends the last one
+  // once more, unchanged. The answer comes when the email is really on its way.
+  const sendJourneyStep = async (lead, n, again = false) => {
     setPrompt(null);
-    const patch = { journey_stage: n, journey_done: Math.max(Number(lead.journey_done) || 0, n - 1) };
-    if (n === 4 && lead.stage !== "closed") Object.assign(patch, { stage: "closed", stage_since: todayStr() });
+    if (!mayEdit()) return;
+    const patch = again ? {} : { journey_stage: n, journey_done: Math.max(Number(lead.journey_done) || 0, n - 1) };
+    const closes = !again && n === 4 && lead.stage !== "closed";
+    if (closes) Object.assign(patch, { stage: "closed", stage_since: todayStr() });
+    flash(`שולח מייל ל${dash(lead.name)}…`, "busy");
     try {
-      await store.save(lead.id, patch, { send: async () => { await askServer(API.journeySend, { id: lead.id, stage: n, by: (session && session.email) || "" }); } });
-      flash(n === 4 ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"` : `המייל של שלב ${n} נשלח ל${dash(lead.name)}`);
-      setTimeout(() => loadLeads(true), 6000);
-    } catch {
-      flash("המייל לא נשלח, ושום דבר לא השתנה", "err");
+      await store.save(lead.id, patch, { send: async () => { await askServer(API.journeySend, { id: lead.id, stage: n, by: (session && session.email) || "", ...(again ? { again: true } : {}) }); } });
+      flash(closes ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"` : `המייל של שלב ${n} נשלח ${again ? "שוב " : ""}ל${dash(lead.name)}`);
+    } catch (e) {
+      const why = (e && e.message) || "";
+      const known = {
+        already_sent: again ? "המייל הזה נשלח ממש עכשיו, ולא נשלח שוב" : "המייל הזה כבר נשלח קודם, ולא נשלח שוב",
+        not_next: "הליווי כבר נמצא בשלב אחר, ולא נשלח כלום. הרשימה מתעדכנת",
+        no_email: "לא נשלח כלום. לליד אין כתובת מייל תקינה",
+        not_found: "הליד כבר לא קיים במערכת",
+      }[why];
+      if (known) flash(known, why === "already_sent" ? "ok" : "err");
+      else if (why === "not_started") flash("לא נמצא ליווי פתוח לליד הזה, ולא נשלח כלום", "err", { label: "לפתוח ליווי", run: () => setPrompt({ kind: "journey", id: lead.id }) });
+      else if (why === "failed") flash("המייל לא נשלח, ושום דבר לא השתנה", "err", { label: "לנסות שוב", run: () => sendJourneyStep(lead, n, again) });
+      else flash("לא הגיעה תשובה מהשרת. אפשר לנסות שוב, והמייל לא יישלח פעמיים", "err", { label: "לנסות שוב", run: () => sendJourneyStep(lead, n, again) });
     }
+    // A lead that just closed may open a referral-fee task, with a message of
+    // its own; let this one be read first.
+    setTimeout(() => loadLeads(true), closes ? 4000 : 0);
   };
 
   // The call summary: one save for what used to be four separate actions.
@@ -1543,7 +1583,7 @@ export default function App() {
     closeWindow();
     flash(`${lead.name} נוסף לרשימה`);
     notify("lead_new", { lead_id: lead.id, lead_name: form.name, campaign: form.campaign, amount: form.amount });
-    tellAssignee(sync.created, form.name);
+    tellAssignee(sync.created, lead);
     if (toJourney) setPrompt({ kind: "journey", id: lead.id });
     return true;
   };
@@ -1721,7 +1761,7 @@ export default function App() {
           {ready && view === "tasks" && <TasksBoard leads={shown} session={session} work={work} flash={flash} isMobile={isMobile} />}
           {ready && view === "journey" && (
             <JourneyBoard leads={shown.filter(inJourney)} onOpen={openLead} canEdit={canEdit}
-              onStart={(l) => setPrompt({ kind: "journey", id: l.id })} onSend={(l, n) => setPrompt({ kind: "send", id: l.id, n })}
+              onStart={(l) => setPrompt({ kind: "journey", id: l.id })} onSend={(l, n) => setPrompt({ kind: "send", id: l.id, n })} onAgain={(l, n) => setPrompt({ kind: "again", id: l.id, n })}
               onFinish={(l) => updateLead(l.id, { journey_stage: JOURNEY_LAST, journey_done: JOURNEY_LAST - 1 }, {
                 message: `הליווי של ${l.name} סומן כהסתיים`,
                 action: { label: "בטל", run: () => updateLead(l.id, { journey_stage: l.journey_stage, journey_done: l.journey_done }, { message: "הליווי חזר לרשימה" }) },
@@ -1779,6 +1819,9 @@ export default function App() {
       {promptLead && prompt.kind === "send" && (
         <JourneySendPrompt lead={promptLead} n={prompt.n} onCancel={() => setPrompt(null)} onConfirm={() => sendJourneyStep(promptLead, prompt.n)} />
       )}
+      {promptLead && prompt.kind === "again" && (
+        <JourneyAgainPrompt lead={promptLead} n={prompt.n} onCancel={() => setPrompt(null)} onConfirm={() => sendJourneyStep(promptLead, prompt.n, true)} />
+      )}
       {promptLead && prompt.kind === "follow" && (
         <FollowUpPrompt lead={promptLead} onCancel={() => setPrompt(null)} onConfirm={(date) => moveToFollowUp(promptLead.id, date)} />
       )}
@@ -1795,7 +1838,8 @@ export default function App() {
       {binOpen && <DeletedBin onClose={() => setBinOpen(false)} onRestore={restoreLead} />}
       {toast && (
         <div role="status" style={{ ...styles.toast, ...(isMobile ? styles.toastMobile : {}), background: toast.kind === "err" ? "#B91C1C" : KAPPA.ink }}>
-          {toast.kind === "err" ? <AlertCircle size={17} style={{ flexShrink: 0 }} /> : <CheckCircle2 size={17} style={{ flexShrink: 0 }} />}
+          {toast.kind === "err" ? <AlertCircle size={17} style={{ flexShrink: 0 }} />
+            : toast.kind === "busy" ? <RefreshCw size={17} className="spin" style={{ flexShrink: 0 }} /> : <CheckCircle2 size={17} style={{ flexShrink: 0 }} />}
           <span>{toast.msg}</span>
           {toast.action && (
             <button style={styles.toastAction} onClick={() => { const run = toast.action.run; setToast(null); run(); }}>{toast.action.label}</button>
@@ -2018,6 +2062,19 @@ function JourneySendPrompt({ lead, n, onCancel, onConfirm }) {
       <div style={styles.dialogBtns}>
         <MainBtn onClick={onConfirm}>{step.button}, לשלוח מייל</MainBtn>
         <SideBtn onClick={onCancel}>עוד לא</SideBtn>
+      </div>
+    </Dialog>
+  );
+}
+
+// The investor can't find the last email: the same one goes out once more.
+function JourneyAgainPrompt({ lead, n, onCancel, onConfirm }) {
+  return (
+    <Dialog title="לשלוח שוב את המייל?" sub={`${lead.name} · שלב ${n} מתוך ${JOURNEY_LAST}, "${JOURNEY[n - 1]}"`} onClose={onCancel}>
+      <p style={styles.dialogText}>אותו מייל, בלי שינוי, יישלח שוב אל <bdi dir="ltr">{lead.email}</bdi>.</p>
+      <div style={styles.dialogBtns}>
+        <MainBtn onClick={onConfirm}>לשלוח שוב</MainBtn>
+        <SideBtn onClick={onCancel}>ביטול</SideBtn>
       </div>
     </Dialog>
   );
@@ -3516,9 +3573,12 @@ function StatsScreen({ leads }) {
 
 // ============ What has to be done ============
 // One line per lead for its next call, whether it was entered as a date on the
-// lead or as a task, plus every other open task. `who` narrows it to one person.
+// lead or as a task, plus every other open task. `who` narrows it to one person;
+// what nobody is marked on belongs to whoever gets the automatic tasks. The
+// morning email (Build Digests in n8n) follows the same rules.
+const belongsTo = (who, owner) => !who || String(owner || DEFAULT_TASK_OWNER).trim().toLowerCase() === who;
 function workItems(leads, who) {
-  const theirs = (owner, lead) => !who || String(owner || lead.owner || "").trim().toLowerCase() === who;
+  const theirs = (owner, lead) => belongsTo(who, owner || lead.owner);
   const out = [];
   leads.forEach((lead) => {
     const open = parseTasks(lead).filter((t) => !t.done);
@@ -3608,6 +3668,33 @@ function WorkRow({ item, work, showOwner }) {
     </div>
   );
 }
+// Meetings of today and tomorrow, by the hour.
+function Meetings({ leads, who, work, showOwner }) {
+  const { rows: userRows } = useUsers();
+  const list = leads.filter((l) => isInPlay(l) && belongsTo(who, l.owner) && parseDMY(l.meeting_date))
+    .map((lead) => ({ lead, days: dayDiff(parseDMY(lead.meeting_date), startOfToday()), at: clockText(lead.meeting_time) }))
+    .filter((x) => x.days === 0 || x.days === 1).sort((a, b) => a.days - b.days || (a.at || "99").localeCompare(b.at || "99"));
+  if (!list.length) return null;
+  return (
+    <section style={{ marginBottom: 22 }}>
+      <h2 style={styles.workHead}>{list.every((x) => x.days === 0) ? "פגישות היום" : list.every((x) => x.days === 1) ? "פגישות מחר" : "פגישות היום ומחר"}</h2>
+      <div style={styles.workList}>
+        {list.map(({ lead, days, at }) => (
+          <div key={lead.id} className="work-row" style={styles.workRow}>
+            <div className="work-main" style={{ minWidth: 0 }}>
+              <div style={styles.workTop}>
+                <button className="work-name" style={styles.workName} onClick={() => work.onOpen(lead)}>{lead.name}</button>
+                <span className="work-chip" style={{ ...styles.workChip, ...(days === 0 ? styles.workChipToday : {}) }}>{whenText(days)}{at ? ` ב-${at}` : ""}</span>
+              </div>
+              <div style={styles.workMeta}>{joinBits(["פגישה", Number(lead.amount) > 0 && fmtMoney(lead.amount), lead.track, showOwner && lead.owner && ownerLabel(lead.owner, userRows)])}</div>
+            </div>
+            <div className="work-btns" style={styles.workBtns}><ContactButtons phone={lead.phone} /></div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 function WorkList({ title, tone, items, work, showOwner, empty, limit = 8 }) {
   const [all, setAll] = useState(false);
   const shown = all ? items : items.slice(0, limit);
@@ -3652,6 +3739,7 @@ function Today({ leads, stats, session, name, work, onNumber, onStats, isMobile 
         {team.filter((u) => u.active).length > 1 && <ScopeToggle scope={scope} pick={pick} />}
       </div>
 
+      <Meetings leads={leads} who={who} work={work} showOwner={showOwner} />
       <WorkList title="באיחור" tone="#B42318" items={late} work={work} showOwner={showOwner} />
       <WorkList title="להיום" items={now} work={work} showOwner={showOwner} empty={late.length ? "אין משהו נוסף להיום." : "אין שיחות או משימות להיום."} />
       <WorkList title="בשבוע הקרוב" items={soon} work={work} showOwner={showOwner} limit={5} empty={items.length ? "" : "גם בשבוע הקרוב אין כלום. שיחה הבאה או משימה נקבעות בכרטיס הליד."} />
@@ -4778,7 +4866,7 @@ function TasksBlock({ lead, owners, session, canEdit, onChangeTasks, onFee, onDi
 // ============ Journey ============
 // Who is on their way in, whose move it is, for how long, and the one button
 // that takes them to the next step.
-function JourneyBoard({ leads, onOpen, onStart, onSend, onFinish, canEdit }) {
+function JourneyBoard({ leads, onOpen, onStart, onSend, onAgain, onFinish, canEdit }) {
   const rows = leads.map((lead) => {
     const j = journeyState(lead);
     const since = parseDMY(lead.journey_updated_at) || (j.sent ? null : parseDMY(lead.stage_since));
@@ -4820,6 +4908,7 @@ function JourneyBoard({ leads, onOpen, onStart, onSend, onFinish, canEdit }) {
                     {j.state === "idle" ? <MainBtn style={styles.journeyBtn} onClick={() => onStart(l)}>{step.button}</MainBtn>
                       : mine ? <MainBtn style={styles.journeyBtn} onClick={() => onSend(l, j.next)}>{step.button}</MainBtn>
                       : <SideBtn style={styles.journeyBtn} onClick={() => onSend(l, j.next)}>{step.button}</SideBtn>}
+                    {!mine && <button style={styles.quietLink} onClick={() => onAgain(l, j.sent)}>לשלוח שוב את המייל</button>}
                     {j.state !== "idle" && <button style={styles.quietLink} onClick={() => onFinish(l)}>הליווי הסתיים</button>}
                   </div>
                 )}
