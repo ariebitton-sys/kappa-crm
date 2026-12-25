@@ -4,7 +4,8 @@ import {
   TrendingUp, Clock, CheckCircle2, ChevronLeft,
   ArrowLeft, Target, Wallet, CalendarClock,
   Sparkles, DollarSign, RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
-  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send, Lock
+  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send, Lock,
+  MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus, History, ArrowRight
 } from "lucide-react";
 
 // ============ API ============
@@ -36,12 +37,52 @@ const API = {
   notifRules: `${API_BASE}/crm/notification-rules`,
   notifRuleSave: `${API_BASE}/crm/notification-rule/save`,
   notify: `${API_BASE}/crm/notify`,
+  session: `${API_BASE}/crm/session`,
+  sessionEnd: `${API_BASE}/crm/session/end`,
+  journeySend: `${API_BASE}/crm/journey/send`,
 };
 
+// Every call to the server goes through here, so the sign-in travels with it.
+// The key comes from crm/session (a Google sign-in checked by the server) and
+// is good for 30 days; a 401 means it ran out or was withdrawn.
+let serverKey = "";
+let keyRefused = false; // the browser wasn't allowed to send the key; see below
+let onSignedOut = () => {};
+async function callServer(url, body) {
+  const send = (withKey) => {
+    const headers = {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (withKey) headers.Authorization = `Bearer ${serverKey}`;
+    return fetch(url, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
+  };
+  let res;
+  const withKey = !!serverKey && !keyRefused;
+  try {
+    res = await send(withKey);
+  } catch (e) {
+    // Either there is no connection, or the browser was not allowed to send the
+    // key to this address. Without the key only the second one succeeds.
+    if (!withKey) throw e;
+    res = await send(false);
+    keyRefused = true;
+  }
+  if (res.status === 401) { onSignedOut(); throw new Error("signed out"); }
+  if (!res.ok) throw new Error("bad status " + res.status);
+  return res.json();
+}
+// For the calls that answer { ok: true } when the work was done.
+async function askServer(url, body) {
+  const out = await callServer(url, body);
+  if (!out || out.ok !== true) throw new Error((out && (out.reason || out.error)) || "refused");
+  return out;
+}
+
 // ============ Kappa brand ============
+// action: the teal of buttons and links. The brand teal behind white text is
+// too light to read comfortably, so anything with words on it uses this one.
 const KAPPA = {
-  teal: "#1FA9B8", tealDark: "#178793", tealSoft: "#E8F6F8",
-  graphite: "#4A4A4A", ink: "#2A2E33",
+  teal: "#1FA9B8", tealDark: "#12717C", tealSoft: "#E8F6F8", action: "#0F7C88",
+  graphite: "#4A4A4A", ink: "#2A2E33", sub: "#5B6778", line: "#E2E8F0",
 };
 
 // ============================================================
@@ -153,20 +194,22 @@ function LoginScreen({ onCredential, error, checking }) {
 }
 
 // ============ Pipeline stages ============
+// color: dots, bars and borders. text: the darker shade used for words.
 const STAGES = [
-  { id: "new",        label: "חדש",            color: "#6366F1", soft: "#EEF0FF" },
-  { id: "contact",    label: "בתיאום פגישה",   color: "#0EA5E9", soft: "#E6F6FE" },
-  { id: "meeting",    label: "נקבעה פגישה",    color: "#8B5CF6", soft: "#F1EBFE" },
+  { id: "new",        label: "חדש",            color: "#6366F1", soft: "#EEF0FF", text: "#4338CA" },
+  { id: "contact",    label: "בתיאום פגישה",   color: "#0EA5E9", soft: "#E6F6FE", text: "#0369A1" },
+  { id: "meeting",    label: "נקבעה פגישה",    color: "#8B5CF6", soft: "#F1EBFE", text: "#6D28D9" },
   // "future" = had the meeting, hasn't decided yet, needs follow-up. Every lead
-  // here carries a next-call date (asked for on the way in); cold ones get a
-  // date far ahead and sink to the bottom of the column.
-  { id: "future",     label: "מתלבט",          color: "#F59E0B", soft: "#FEF4E2" },
-  { id: "interested", label: "מעוניין להשקיע", color: "#10B981", soft: "#E6F8F1" },
-  // "closed" gets its own green (the old teal was a near-match for the brand
+  // here carries a next-call date (asked for on the way in).
+  { id: "future",     label: "מתלבט",          color: "#F59E0B", soft: "#FEF4E2", text: "#B45309" },
+  { id: "interested", label: "אמר כן ל-Kappa", color: "#10B981", soft: "#E6F8F1", text: "#047857" },
+  // "closed" = the investor's money reached Kappa's account. It is the lead's
+  // status only: the onboarding journey goes on after it.
+  // It gets its own green (the old teal was a near-match for the brand
   // colour) and both terminal stages are muted, so board contrast goes to the
   // stages that still need work.
-  { id: "closed",     label: "סגר",            color: "#15803D", soft: "#E7F6EC", muted: true },
-  { id: "lost",       label: "לא מעוניין",     color: "#94A3B8", soft: "#F1F5F9", muted: true },
+  { id: "closed",     label: "סגר",            color: "#15803D", soft: "#E7F6EC", text: "#166534", muted: true },
+  { id: "lost",       label: "לא מעוניין",     color: KAPPA.sub, soft: "#F1F5F9", text: "#475569", muted: true },
 ];
 const ALL_STAGES = STAGES;
 const stageOf = (id) => ALL_STAGES.find((s) => s.id === id) || STAGES[STAGES.length - 1];
@@ -214,10 +257,10 @@ const DEFAULT_TASK_OWNER = "ofer@kappainv.com";
 // doesn't train people to ignore its mail.
 const NOTIFICATIONS = [
   { id: "task_assigned", label: "הוקצתה לי משימה", group: "התראות מיידיות", on: true },
-  { id: "owner_changed", label: "הועברה אליי בעלות על ליד", group: "התראות מיידיות" },
+  { id: "owner_changed", label: "ליד עבר לאחריותי", group: "התראות מיידיות" },
   { id: "lead_new", label: "ליד חדש נכנס", group: "התראות מיידיות", admin: true },
-  { id: "lead_interested", label: "ליד עבר למעוניין להשקיע", group: "התראות מיידיות", admin: true },
-  { id: "lead_closed", label: "ליד נסגר", group: "התראות מיידיות", admin: true },
+  { id: "lead_interested", label: "ליד אמר כן ל-Kappa", group: "התראות מיידיות", admin: true },
+  { id: "lead_closed", label: "ליד סגר (הכסף התקבל)", group: "התראות מיידיות", admin: true },
   { id: "lead_lost", label: "ליד סומן כלא מעוניין", group: "התראות מיידיות", admin: true },
   { id: "lead_deleted", label: "ליד נמחק", group: "התראות מיידיות", admin: true },
   { id: "daily_calls", label: "שיחות להיום", group: "התראות יומיות", on: true },
@@ -239,7 +282,7 @@ const NOTIF_GROUPS = ["התראות מיידיות", "התראות יומיות"
 const NOTIF_MODES = [
   { id: "off",  label: "חסום",    on: { bg: "#FEE2E2", fg: "#B91C1C", ring: "#FCA5A5" } },
   { id: "user", label: "לבחירתו", on: { bg: "#FFFFFF", fg: "#334155", ring: "#CBD5E1" } },
-  { id: "on",   label: "חובה",    on: { bg: KAPPA.teal, fg: "#FFFFFF", ring: KAPPA.teal } },
+  { id: "on",   label: "חובה",    on: { bg: KAPPA.action, fg: "#FFFFFF", ring: KAPPA.action } },
 ];
 const notifKey = (email, notifId) => `${String(email || "").trim().toLowerCase()}|${notifId}`;
 const defaultNotifMode = (role, n) => (n.admin && role !== "admin" ? "off" : "user");
@@ -335,7 +378,69 @@ function syncCallFields(before, data, { owner = "", title = "שיחה" } = {}) {
   return { extra: {}, created: null };
 }
 
-const JOURNEY = ["החלטה", "הסכמים", "חתימת כל הצדדים", "העברה בנקאית", "גישה לאגורה", "פרטי תשלום ראשון"];
+// What a lead's tasks should be, given its stage and the mark beside the
+// referrer's name. Returns the new list, or null when nothing has to change.
+//   closed + "yes"      → one payment task (and the open question, if any, is done)
+//   closed + "no"       → no open payment task, no open question
+//   closed + undecided  → one task to decide, for leads that close from now on
+//   not closed          → whatever this rule opened and nobody handled is withdrawn
+// The payment task can be marked done but never deleted, so it never comes back.
+function feeTasks(lead, owner) {
+  const tasks = parseTasks(lead);
+  const isFee = (t) => t.type === REFERRAL_FEE_TYPE;
+  const pay = tasks.find((t) => isFee(t) && !t.ask), ask = tasks.find((t) => isFee(t) && t.ask);
+  const open = (t) => !!t && !t.done && !!t.auto;
+  const make = (question) => ({
+    id: `${question ? "feeask" : "fee"}_${lead.id}`, title: question ? feeAskTitle(lead) : feePayTitle(lead), type: REFERRAL_FEE_TYPE,
+    due: todayStr(), owner, done: false, created_at: todayStr(), auto: true, ...(question ? { ask: true } : {}),
+  });
+  const answered = (t) => (t === ask && open(ask) ? { ...t, done: true, done_at: todayStr() } : t);
+  const mark = feeMark(lead);
+  let next = tasks;
+  if (lead.stage !== "closed") next = tasks.filter((t) => !(isFee(t) && open(t)));
+  else if (mark === FEE_YES) next = tasks.map(answered).concat(pay ? [] : [make(false)]);
+  else if (mark === FEE_NO) next = tasks.filter((t) => !(t === pay && open(pay))).map(answered);
+  else if (isReferralLead(lead) && !pay && !ask) {
+    const since = parseDMY(lead.stage_since);
+    if (since && since >= FEE_ASK_FROM) next = tasks.concat([make(true)]);
+  }
+  return next.length === tasks.length && next.every((t, i) => t === tasks[i]) ? null : next;
+}
+
+// The six steps, by the names the investor sees in the emails (STEPS in the
+// n8n journey workflow), so both sides of a phone call look at the same step.
+const JOURNEY = ["ברוכים הבאים", "חתימה על ההסכם", "העברת סכום ההשקעה", "אישור קבלת ההשקעה", "יצירת גישה לחשבון ההשקעה", "סיום"];
+const JOURNEY_LAST = JOURNEY.length;
+// journey_stage = the last email that went out, journey_done = the last step the
+// investor confirmed. What that means right now: whose move it is, what they
+// have to do, and which email goes out next.
+const JOURNEY_WAIT = {
+  1: "שיאשר את הסכום והמסלולים", 2: "שיחתום על ההסכם", 3: "שיעביר את הכסף",
+  4: "שיאשר שקיבל את העדכון", 5: "שייכנס ל-Agora",
+};
+// To send email n, this is what Kappa has to have done first.
+const JOURNEY_SEND = {
+  1: { todo: "להתחיל את הליווי", button: "התחל ליווי" },
+  2: { todo: "להכין ולשלוח את ההסכם ב-Smallpdf", button: "ההסכם נשלח ב-Smallpdf", ask: "ההסכם כבר נשלח למשקיע דרך Smallpdf?", tells: "ההסכם בדרך אליו, ואיך חותמים" },
+  3: { todo: "לוודא שכל הצדדים חתמו", button: "כל הצדדים חתמו", ask: "ההסכם חתום על ידי כל הצדדים?", tells: "ההסכם חתום, ועם פרטי החשבון להעברה" },
+  4: { todo: "לבדוק שהכסף הגיע לחשבון", button: "הכסף הגיע", ask: "כל סכום ההשקעה הגיע לחשבון של קאפה?", tells: "הכסף התקבל. הליד יעבור ל\"סגר\"" },
+  6: { todo: "", button: "לשלוח את המייל האחרון", ask: "לשלוח את המייל האחרון?", tells: "מה צפוי מכאן והלאה, ומתי מגיע הכסף" },
+  5: { todo: "לפתוח גישה ב-Agora ולשלוח הזמנה", button: "הגישה ל-Agora מוכנה", ask: "נפתחה למשקיע גישה ב-Agora ונשלחה אליו הזמנה?", tells: "הגישה מוכנה, ואיך נכנסים" },
+};
+function journeyState(lead) {
+  const sent = Number(lead && lead.journey_stage) || 0;
+  const done = Number(lead && lead.journey_done) || 0;
+  if (sent >= JOURNEY_LAST) return { sent, done, state: "finished" };
+  if (sent <= 0) return { sent, done, state: "idle", next: 1 };
+  if (done >= sent) return { sent, done, state: "ours", next: sent + 1 };
+  return { sent, done, state: "theirs", next: sent + 1 };
+}
+// Who appears on the journey screen: everyone who said yes, and closed leads
+// whose journey has started and isn't over yet.
+const inJourney = (lead) => {
+  const j = journeyState(lead);
+  return lead.stage === "interested" ? j.state !== "finished" : (lead.stage === "closed" && j.sent > 0 && j.state !== "finished");
+};
 
 // Fallback campaign list. Campaigns now live in the Campaigns tab of the sheet
 // and are fetched at startup; this list is only used if that fetch fails, so a
@@ -346,20 +451,33 @@ const OTHER = "אחר";
 // Filter key for a lead's campaign ("" collapses to a "no campaign" bucket).
 const NO_CAMPAIGN = "__none";
 const campaignKey = (lead) => String((lead && lead.campaign) || "").trim() || NO_CAMPAIGN;
-// The referral campaign — the list view shows who referred the lead next to it.
 const REFERRAL_CAMPAIGN = "הפניה";
-const isReferralLead = (lead) => String((lead && lead.campaign) || "").trim() === REFERRAL_CAMPAIGN;
+// ---- Referral fees ----
+// Not every referrer is paid. Next to the referrer's name there is a mark
+// (referral_fee: "yes" / "no" / empty = not decided yet), and only "yes" opens a
+// payment task once the lead is closed. A lead that closes undecided opens a
+// task to decide instead.
+const FEE_YES = "yes", FEE_NO = "no";
+const feeMark = (lead) => {
+  const v = String((lead && lead.referral_fee) || "").trim().toLowerCase();
+  return v === FEE_YES || v === FEE_NO ? v : "";
+};
+const referrerOf = (lead) => String((lead && lead.referrer) || "").trim();
+const isReferralLead = (lead) => !!referrerOf(lead) || String((lead && lead.campaign) || "").trim() === REFERRAL_CAMPAIGN;
 // Leads from the public referral form carry the referrer's phone in their first
 // note ("… ע״י NAME (PHONE)"); it goes into the fee task so it can be paid
-// without digging.
-const referralFeeTitle = (lead) => {
-  const who = String(lead.referrer || "").trim() || "גורם מפנה";
+// without digging. The number is wrapped in a left-to-right isolate so it
+// doesn't scramble inside right-to-left text (in the CRM and in the email).
+const referrerWithPhone = (lead) => {
+  const who = referrerOf(lead) || "מי שהפנה (לא נרשם שם)";
   const m = String(lead.summary || "").match(/ע״י [^\n(]+\(([^)\n]+)\)/);
   const phone = m ? m[1].replace(/[\u2066-\u2069]/g, "").trim() : "";
-  // The number is wrapped in a left-to-right isolate so it doesn't scramble
-  // inside right-to-left text (in the CRM and in the notification email).
-  return `תשלום דמי הפניה: ${who}${phone ? ` · \u2066${phone}\u2069` : ""}`;
+  return `${who}${phone ? ` · \u2066${phone}\u2069` : ""}`;
 };
+const feePayTitle = (lead) => `תשלום דמי הפניה: ${referrerWithPhone(lead)}`;
+const feeAskTitle = (lead) => `להחליט אם מגיעים דמי הפניה: ${referrerWithPhone(lead)}`;
+// Leads that closed before the mark existed are left alone unless someone marks them.
+const FEE_ASK_FROM = new Date(2026, 11, 25);
 // How long after a manual move into / out of "סגר" the referral-fee rule waits
 // (the toast's "בטל" stays on screen for 7 seconds).
 const RECENT_MOVE_MS = 8000;
@@ -399,20 +517,18 @@ function loadFx() {
 
 // ---- Users ----------------------------------------------------------------
 // The team roster: who may sign in, what they may do, and who can own leads and
-// tasks. Google sign-in still gates the domain; this decides the role inside it.
-// If /crm/users isn't deployed yet the app keeps working — it derives a roster
-// from existing lead owners and treats the signed-in user as an admin, so a
-// missing endpoint degrades instead of locking anyone out.
+// tasks. Google sign-in proves who the person is; this decides the role. Nothing
+// is shown until the roster arrived and the person is active on it.
 const ROLES = [
-  { id: "admin",  label: "מנהל",     hint: "גישה מלאה, כולל ניהול משתמשים, קמפיינים ומחיקות" },
-  { id: "sales",  label: "מכירות",   hint: "עבודה מלאה על לידים ומשימות, בלי ניהול משתמשים" },
-  { id: "viewer", label: "צפייה",    hint: "צפייה בלבד — בלי עריכה, מחיקה או שינוי שלבים" },
+  { id: "admin",  label: "מנהל",     hint: "הכול, כולל משתמשים, קמפיינים ומחיקה" },
+  { id: "sales",  label: "מכירות",   hint: "כל העבודה על לידים ומשימות" },
+  { id: "viewer", label: "צפייה",    hint: "רואה הכול ולא משנה כלום" },
 ];
 const roleLabel = (id) => (ROLES.find((r) => r.id === id) || ROLES[1]).label;
 const UsersCtx = React.createContext(null);
 function useUsers() {
   const v = React.useContext(UsersCtx);
-  return v || { rows: [], state: "idle", me: null, isAdmin: true, canEdit: true, emails: [], save: async () => false, remove: async () => false, reload: async () => {} };
+  return v || { rows: [], state: "idle", me: null, isAdmin: false, canEdit: false, emails: [], save: async () => false, remove: async () => false, reload: async () => {} };
 }
 
 const TRACKS = ["Brick Capital", "Multi Single", "Fix and Flip", "Loan - 8%"];
@@ -574,26 +690,71 @@ const normPhone = (s) => {
   if (d.startsWith("972")) d = "0" + d.slice(3);
   return d;
 };
-// A lead as the edit form should see it (phone with its leading zero back).
-const withDisplayPhone = (lead) => (lead && lead.phone !== undefined && lead.phone !== null && lead.phone !== ""
-  ? { ...lead, phone: fmtPhone(lead.phone) } : lead);
+// Ready for a WhatsApp link: the full international number, digits only.
+const waNumber = (s) => {
+  const d = normPhone(s);
+  if (d.length < 9) return "";
+  return d.startsWith("0") ? "972" + d.slice(1) : d;
+};
+const waLink = (s) => (waNumber(s) ? `https://wa.me/${waNumber(s)}` : "");
+const telLink = (s) => (normPhone(s).length >= 9 ? `tel:${fmtPhone(s).replace(/[^\d+*#]/g, "")}` : "");
 const initials = (name) => (name || "?").split(" ").filter(Boolean).slice(0, 2).map((w) => w[0]).join("");
 const todayStr = () => new Date().toLocaleDateString("en-GB");
-// The notes field is append-only (one entry per line); card previews should
-// show only the most recent entry, not the whole run-together history.
-const lastNote = (summary) => {
-  if (!summary) return "";
-  const parts = String(summary).split("\n").map((s) => s.trim()).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : "";
-};
-// Split the append-only notes log into dated entries, newest first.
-const noteEntries = (summary) => String(summary || "")
-  .split("\n").map((x) => x.trim()).filter(Boolean)
-  .map((line) => {
-    const m = line.match(/^\[([^\]]+)\]\s*([\s\S]*)$/);
-    return m ? { date: m[1], text: m[2] } : { date: "", text: line };
-  })
-  .reverse();
+// ---- Notes ----
+// All of a lead's notes live in one text field, oldest first. A note opens with
+// a stamp, "[dd/mm/yyyy · who wrote it]", and runs until the next stamp, so a
+// note of several lines stays one note. Lines from before the first stamp are
+// the text the lead was created with. (Older notes carry only the date.)
+const NOTE_STAMP = /^\[(\d{1,2}[/.]\d{1,2}[/.]\d{4}[^\]\n]*)\][ \t]*/;
+function parseNotes(summary) {
+  const out = [];
+  String(summary || "").split("\n").forEach((line) => {
+    const m = line.match(NOTE_STAMP);
+    if (m || !out.length) {
+      const [date, ...who] = m ? m[1].split("·") : [""];
+      out.push({ raw: line, date: date.trim(), by: who.join("·").trim(), text: m ? line.slice(m[0].length) : line });
+    } else {
+      const cur = out[out.length - 1];
+      cur.raw += "\n" + line;
+      cur.text += "\n" + line;
+    }
+  });
+  return out.map((n) => ({ ...n, raw: n.raw.trim(), text: n.text.trim() })).filter((n) => n.text);
+}
+const noteEntries = (summary) => parseNotes(summary).reverse(); // newest first
+const lastNote = (summary) => { const n = noteEntries(summary)[0]; return n ? n.text.replace(/\s*\n\s*/g, " ") : ""; };
+const noteRaw = (n) => (n.date ? `[${n.date}${n.by ? ` · ${n.by}` : ""}] ${n.text}` : n.text);
+// A line inside a note that looks like a stamp would split it in two on the way back.
+const noteBody = (text) => String(text || "").trim().replace(/\r/g, "").replace(/\n\[(?=\d{1,2}[/.])/g, "\n (");
+const newNote = (text, by) => noteRaw({ date: todayStr(), by: String(by || "").replace(/[\[\]\n·]/g, " ").trim(), text: noteBody(text) });
+const withNote = (summary, raw) => { const cur = String(summary || "").trim(); return cur ? `${cur}\n${raw}` : raw; };
+
+// ---- Lists that two people can add to ----
+// Tasks and notes are lists inside one cell. What is sent is the change to the
+// list ("add this task"), and the server applies it to whatever the list holds
+// at that moment, so nobody's addition is lost.
+function taskOps(before, after) {
+  const was = new Map(before.map((t) => [t.id, t]));
+  const is = new Set(after.map((t) => t.id));
+  const ops = [];
+  before.forEach((t) => { if (!is.has(t.id)) ops.push({ op: "del", id: t.id }); });
+  after.forEach((t) => {
+    const old = was.get(t.id);
+    if (!old) { ops.push({ op: "add", task: t }); return; }
+    const patch = {};
+    Object.keys(t).forEach((k) => { if (JSON.stringify(t[k]) !== JSON.stringify(old[k])) patch[k] = t[k]; });
+    if (Object.keys(patch).length) ops.push({ op: "set", id: t.id, patch });
+  });
+  return ops;
+}
+function noteOps(before, after) {
+  const was = parseNotes(before).map((n) => n.raw), is = parseNotes(after).map((n) => n.raw);
+  const gone = [], added = is.slice();
+  was.forEach((r) => { const i = added.indexOf(r); if (i === -1) gone.push(r); else added.splice(i, 1); });
+  // One out and one in at the same place is an edit; it keeps its place.
+  if (gone.length === 1 && added.length === 1 && was.length === is.length) return [{ op: "edit", old: gone[0], entry: added[0] }];
+  return gone.map((old) => ({ op: "del", old })).concat(added.map((entry) => ({ op: "add", entry })));
+}
 // Parse a dd/mm/yyyy string into a Date (or null if invalid/empty).
 const parseDMY = (s) => {
   if (!s) return null;
@@ -607,14 +768,51 @@ const fmtDMY = (d) => {
   const p = (n) => String(n).padStart(2, "0");
   return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`;
 };
-// How long a lead has sat in its current stage. stage_since is written on every
-// stage change; created_at is the fallback for leads that predate that field.
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const dayDiff = (a, b) => Math.round((a - b) / 86400000);
+const WEEKDAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+// "יום רביעי, 30.12" (with the year only when it isn't this one).
+const fmtDay = (d) => `יום ${WEEKDAYS[d.getDay()]}, ${d.getDate()}.${d.getMonth() + 1}${d.getFullYear() !== new Date().getFullYear() && Math.abs(dayDiff(d, startOfToday())) > 180 ? `.${d.getFullYear()}` : ""}`;
+// Hebrew counts: "שיחה אחת", "2 שיחות"; "אתמול", "לפני 3 ימים".
+const countOf = (n, one, many) => (n === 1 ? one : `${n} ${many}`);
+const daysText = (n) => (n === 1 ? "יום אחד" : n === 2 ? "יומיים" : `${n} ימים`);
+const whenText = (n) => (n === 0 ? "היום" : n === 1 ? "מחר" : n === -1 ? "אתמול" : n > 0 ? `בעוד ${daysText(n)}` : `לפני ${daysText(-n)}`);
+// The exact moment of an event: its id opens with the time it was written, in
+// milliseconds. The date text beside it was stamped on the server's clock, two
+// or three hours behind Israel, so it is only the fallback.
+const eventTime = (e) => {
+  const m = String((e && e.event_id) || "").match(/^(\d{13})(?!\d)/);
+  if (m) return new Date(Number(m[1]));
+  const d = parseDMY(e && e.changed_at);
+  const t = String((e && e.changed_at) || "").match(/(\d{1,2}):(\d{2})/);
+  if (d && t) d.setHours(Number(t[1]), Number(t[2]), 0, 0);
+  return d;
+};
+// How long a lead has sat in its current stage. The date is written on every
+// move; moves made before that was fixed are completed from the history, and a
+// lead that never moved counts from the day it was created.
 const STAGE_AGE_LIMIT = 30; // days before a lead counts as "stuck"
 const daysInStage = (lead) => {
   const d = parseDMY(lead && (lead.stage_since || lead.created_at));
   if (!d) return null;
-  return Math.max(0, Math.round((startOfToday() - d) / 86400000));
+  return Math.max(0, dayDiff(startOfToday(), d));
 };
+function fillStageDates(leads, events) {
+  const last = new Map();
+  events.forEach((e) => {
+    const t = eventTime(e);
+    const id = String(e.lead_id || "");
+    if (!t || !id) return;
+    const cur = last.get(id);
+    if (!cur || t > cur.t) last.set(id, { t, to: String(e.to_stage || "") });
+  });
+  return leads.map((l) => {
+    const ev = last.get(String(l.id));
+    if (!ev || ev.to !== l.stage) return l;
+    const have = parseDMY(l.stage_since);
+    return have && dayDiff(have, ev.t) >= -1 ? l : { ...l, stage_since: fmtDMY(ev.t) };
+  });
+}
 // "מתלבט" is left out: a lead there may wait months by design, and what needs
 // attention is its follow-up date (red when due), not its time in the stage.
 const STUCK_STAGES = FUNNEL_STAGES.filter((st) => st !== "future");
@@ -632,6 +830,12 @@ const isDue = (d) => {
 const OUT_OF_PLAY_STAGES = ["closed", "lost"];
 const isInPlay = (lead) => !OUT_OF_PLAY_STAGES.includes(String((lead && lead.stage) || ""));
 const isCallDue = (lead) => isInPlay(lead) && isDue(lead && lead.next_call);
+// "דחה יום" counts from today when the date has already passed, so a call that
+// is a week late moves to tomorrow and not to six days ago.
+const snoozed = (dmy, days = 1) => {
+  const d = parseDMY(dmy), t = startOfToday();
+  return fmtDMY(addDays(d && d > t ? d : t, days));
+};
 // dd/mm/yyyy  ->  yyyy-mm-dd  (what <input type=date> needs)
 const dmyToISO = (s) => {
   const d = parseDMY(s);
@@ -645,6 +849,71 @@ const isoToDMY = (s) => {
   const m = String(s).match(/(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}/${m[2]}/${m[1]}` : "";
 };
+
+// ============================================================
+// ---- The leads: what the server holds, plus edits still on their way ----
+// Every edit is drawn at once on top of the last known server rows and leaves
+// that layer only when the server answered. So a save that failed simply drops
+// off the screen, and a background refresh can't undo a save in transit.
+// Saves of one lead travel one after the other, never side by side: field edits
+// that pile up behind a slow save leave together, a stage move leaves alone.
+function createLeadStore(onChange) {
+  let rows = [], edits = [], settled = [], view = [];
+  const lanes = new Map();
+  const draw = () => {
+    const over = new Map();
+    edits.forEach((e) => over.set(e.id, { ...(over.get(e.id) || {}), ...e.patch }));
+    view = over.size ? rows.map((r) => (over.has(r.id) ? { ...r, ...over.get(r.id) } : r)) : rows;
+    onChange(view);
+  };
+  // What was confirmed after a refresh left may be missing from its answer.
+  const settle = (s) => { settled = settled.filter((x) => Date.now() - x.at < 120000).concat([{ ...s, at: Date.now() }]); };
+  const run = async (id) => {
+    const lane = lanes.get(id);
+    if (!lane || lane.busy || !lane.waiting.length) return;
+    lane.busy = true;
+    const batch = [lane.waiting.shift()];
+    while (batch[0].merge && lane.waiting.length && lane.waiting[0].merge === batch[0].merge) batch.push(lane.waiting.shift());
+    let answer = null, problem = null;
+    try { answer = (await batch[0].send(batch.map((j) => j.load))) || {}; } catch (e) { problem = e; }
+    if (!problem) {
+      const patch = Object.assign({}, ...batch.map((j) => j.edit.patch), answer);
+      rows = rows.map((r) => (r.id === id ? { ...r, ...patch } : r));
+      settle({ id, patch });
+    }
+    edits = edits.filter((e) => !batch.some((j) => j.edit === e));
+    draw();
+    lane.busy = false;
+    batch.forEach((j) => (problem ? j.reject(problem) : j.resolve(true)));
+    run(id);
+  };
+  return {
+    get: (id) => view.find((l) => l.id === String(id)),
+    busy: () => edits.length > 0,
+    refresh(fresh, askedAt) {
+      const late = settled.filter((x) => x.at >= askedAt);
+      const added = late.filter((x) => x.added && !fresh.some((r) => r.id === x.id)).map((x) => x.added);
+      rows = added.concat(fresh).filter((r) => !late.some((x) => x.removed && x.id === r.id))
+        .map((r) => late.filter((x) => x.patch && x.id === r.id).reduce((a, x) => ({ ...a, ...x.patch }), r));
+      draw();
+    },
+    // `send` gets the loads of every save that leaves in this trip and returns
+    // whatever fields the server decided on itself.
+    save(id, patch, { send, load, merge }) {
+      const key = String(id);
+      const edit = { id: key, patch };
+      edits = [...edits, edit];
+      if (!lanes.has(key)) lanes.set(key, { busy: false, waiting: [] });
+      const done = new Promise((resolve, reject) => lanes.get(key).waiting.push({ edit, send, load, merge, resolve, reject }));
+      draw();
+      run(key);
+      return done;
+    },
+    add(row) { rows = [row, ...rows.filter((r) => r.id !== row.id)]; settle({ id: row.id, added: row }); draw(); },
+    remove(id) { const row = rows.find((r) => r.id === id); rows = rows.filter((r) => r.id !== id); settle({ id, removed: true }); draw(); return row; },
+    putBack(row) { settled = settled.filter((x) => !(x.removed && x.id === row.id)); rows = [row, ...rows]; draw(); },
+  };
+}
 
 // ============================================================
 // Track viewport width so we can swap layouts on mobile.
@@ -661,117 +930,173 @@ function useIsMobile(breakpoint = 768) {
 }
 
 // ============================================================
+// Every screen has an address, and so does an open lead: a refresh stays in
+// place, "back" goes one step at a time, and a lead can be sent as a link.
+const VIEWS = ["dashboard", "pipeline", "tasks", "journey", "stats", "campaigns", "notifications", "users"];
+const readRoute = () => {
+  const p = new URLSearchParams(window.location.search);
+  const v = p.get("view");
+  return { view: VIEWS.includes(v) ? v : "dashboard", lead: p.get("lead") || "", add: p.get("new") === "1" };
+};
+const routeUrl = (r) => {
+  const p = new URLSearchParams({ view: r.view });
+  if (r.lead) p.set("lead", r.lead);
+  if (r.add) p.set("new", "1");
+  return `${window.location.pathname}?${p.toString()}`;
+};
+const AUTH_KEY = "kappa_auth";
+const readSession = () => {
+  try {
+    const s = JSON.parse(localStorage.getItem(AUTH_KEY) || "null");
+    if (s && s.email && s.exp && s.exp * 1000 > Date.now()) return s;
+    localStorage.removeItem(AUTH_KEY);
+  } catch { /* no usable sign-in */ }
+  return null;
+};
+const EMPTY_FILTERS = { createdFrom: "", createdTo: "", dateField: "meeting_date", dateFrom: "", dateTo: "", stages: [], campaigns: [], stuck: false };
+
 export default function App() {
-  const [leads, setLeads] = useState([]);
   const isMobile = useIsMobile();
+  const [leads, setLeads] = useState([]);
+  const storeRef = useRef(null);
+  if (!storeRef.current) storeRef.current = createLeadStore(setLeads);
+  const store = storeRef.current;
   const [status, setStatus] = useState("loading"); // loading | ready | error
   // Bumped each time fresh lead data arrives from the server, so rules that
   // must only act on server truth (not on optimistic local edits) can run.
   const [serverTick, setServerTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false); // manual refresh — spins the button only
-  const [view, setView] = useState("dashboard");
-  const [selected, setSelected] = useState(null);
-  const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
-  const searchRef = useRef(null);
   const [dragId, setDragId] = useState(null);
   const [toast, setToast] = useState(null);
-  const [journeyPrompt, setJourneyPrompt] = useState(null); // { id, resumeStage } pending move into "interested"
-  const [followPrompt, setFollowPrompt] = useState(null); // { id, date } pending move into "future" (מתלבט)
-  const [confirmDelete, setConfirmDelete] = useState(null); // lead pending permanent deletion
+  // One window at a time asks something about one lead:
+  // { kind: "journey" | "follow" | "lost" | "summary" | "send" | "delete", id, … }
+  const [prompt, setPrompt] = useState(null);
   const [binOpen, setBinOpen] = useState(false); // recycle bin of deleted leads
+  const [moreOpen, setMoreOpen] = useState(false); // the phone's "עוד" menu
 
-  // ---- Auth (Google Sign-In, restricted to @kappainv.com) ----
-  const [session, setSession] = useState(() => {
-    try {
-      const raw = localStorage.getItem("kappa_auth");
-      if (!raw) return null;
-      const s = JSON.parse(raw);
-      if (!s || !s.exp || s.exp * 1000 < Date.now()) { localStorage.removeItem("kappa_auth"); return null; }
-      return s;
-    } catch { return null; }
-  });
+  // ---- Sign-in: Google proves who it is, the server decides what's allowed ----
+  const [session, setSession] = useState(readSession);
+  serverKey = (session && session.key) || "";
   const [authError, setAuthError] = useState("");
   const [authChecking, setAuthChecking] = useState(false);
+  const myEmail = String((session && session.email) || "").toLowerCase();
   const handleGoogleCredential = useCallback(async (response) => {
     setAuthChecking(true);
-    const payload = await verifyGoogleIdToken(response && response.credential);
-    setAuthChecking(false);
-    if (!payload) { setAuthError("ההתחברות נכשלה — נסה שוב."); return; }
-    const email = String(payload.email || "").toLowerCase();
-    const domainOk = payload.hd === ALLOWED_DOMAIN || email.endsWith("@" + ALLOWED_DOMAIN);
-    if (!payload.email_verified || !domainOk) {
-      setAuthError("הגישה מוגבלת לצוות קאפה בלבד (kappainv.com@).");
-      return;
-    }
-    const sess = { email: payload.email, name: payload.name || email, picture: payload.picture || "", exp: payload.exp };
-    localStorage.setItem("kappa_auth", JSON.stringify(sess));
     setAuthError("");
-    setSession(sess);
+    try {
+      const credential = response && response.credential;
+      const payload = await verifyGoogleIdToken(credential);
+      if (!payload) { setAuthError("ההתחברות נכשלה. נסה שוב."); return; }
+      const email = String(payload.email || "").toLowerCase();
+      const domainOk = payload.hd === ALLOWED_DOMAIN || email.endsWith("@" + ALLOWED_DOMAIN);
+      if (!payload.email_verified || !domainOk) {
+        setAuthError("הגישה מוגבלת לצוות קאפה בלבד (kappainv.com@).");
+        return;
+      }
+      let sess = { email: payload.email, name: payload.name || email, picture: payload.picture || "", exp: payload.exp, key: "" };
+      try {
+        const out = await callServer(API.session, { credential });
+        if (!out || out.ok !== true) {
+          setAuthError(out && out.error === "not_allowed"
+            ? "החשבון הזה לא ברשימת המשתמשים הפעילים. מנהל המערכת יכול להוסיף אותו."
+            : "השרת לא אישר את הכניסה. נסה שוב.");
+          return;
+        }
+        sess = { ...sess, key: out.key, exp: out.exp };
+      } catch { /* no long sign-in right now; Google's own is good for an hour */ }
+      localStorage.setItem(AUTH_KEY, JSON.stringify(sess));
+      setSession(sess);
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+  const dropSession = useCallback((message) => {
+    localStorage.removeItem(AUTH_KEY);
+    if (window.google && window.google.accounts) { try { window.google.accounts.id.disableAutoSelect(); } catch {} }
+    setAuthError(message || "");
+    setSession(null);
   }, []);
   const signOut = () => {
-    localStorage.removeItem("kappa_auth");
-    if (window.google && window.google.accounts) { try { window.google.accounts.id.disableAutoSelect(); } catch {} }
-    setSession(null);
+    if (serverKey) callServer(API.sessionEnd, {}).catch(() => {});
+    dropSession("");
   };
+  useEffect(() => {
+    onSignedOut = () => dropSession("הכניסה פגה. התחבר שוב כדי להמשיך.");
+    return () => { onSignedOut = () => {}; };
+  }, [dropSession]);
 
-  // Toasts can carry one action (used for "undo" after a stage change), which
-  // also buys them a longer life on screen.
+  // Toasts can carry one action ("בטל" after a stage change, "לנסות שוב" after a
+  // failed save), which also buys them a longer life on screen.
   const toastTimer = useRef(null);
   const flash = (msg, kind = "ok", action = null) => {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     setToast({ msg, kind, action });
-    toastTimer.current = setTimeout(() => setToast(null), action ? 7000 : 2600);
+    toastTimer.current = setTimeout(() => setToast(null), kind === "err" && action ? 15000 : action ? 7000 : kind === "err" ? 5000 : 3200);
   };
 
-  // ---- Deep links: the screen and the open lead live in the URL, so a refresh
-  // keeps you where you were, back works, and a lead can be sent as a link. ----
-  const deepLinkRef = useRef(false);
-  useEffect(() => {
-    const apply = () => {
-      const p = new URLSearchParams(window.location.search);
-      const v = p.get("view");
-      if (["dashboard", "pipeline", "tasks", "campaigns", "users", "journey"].includes(v)) setView(v);
-    };
-    apply();
-    window.addEventListener("popstate", apply);
-    return () => window.removeEventListener("popstate", apply);
+  // ---- Where we are ----
+  const [route, setRoute] = useState(readRoute);
+  const routeRef = useRef(route);
+  const promptRef = useRef(null);
+  promptRef.current = prompt;
+  // An open window that holds unsaved typing puts a function here. It answers
+  // whether it's fine to leave, and when it isn't, asks the person itself.
+  const leaveGuard = useRef(null);
+  const goTo = useCallback((next, { replace = false } = {}) => {
+    const r = { view: routeRef.current.view, lead: "", add: false, ...next };
+    if (routeUrl(r) !== routeUrl(routeRef.current) || replace) {
+      const inApp = replace ? !!(window.history.state && window.history.state.inApp) : true;
+      window.history[replace ? "replaceState" : "pushState"]({ inApp }, "", routeUrl(r));
+    }
+    routeRef.current = r;
+    setRoute(r);
   }, []);
+  useEffect(() => {
+    const onBack = () => {
+      const cur = routeRef.current, next = readRoute();
+      const stay = () => window.history.pushState({ inApp: true }, "", routeUrl(cur));
+      if (promptRef.current) { setPrompt(null); stay(); return; }
+      const closing = (cur.lead && next.lead !== cur.lead) || (cur.add && !next.add);
+      if (closing && leaveGuard.current && !leaveGuard.current()) { stay(); return; }
+      routeRef.current = next;
+      setRoute(next);
+    };
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
+  const view = route.view;
+  const page = useRef(null);
+  const setView = (v) => { setMoreOpen(false); goTo({ view: v }); if (page.current) page.current.scrollTop = 0; };
+  const openLead = useCallback((l) => goTo({ lead: String(l && l.id ? l.id : l) }), [goTo]);
+  // Closing a window returns to where it was opened from, so "back" doesn't
+  // reopen it; a window opened straight from a link just closes.
+  const closeWindow = useCallback(() => {
+    leaveGuard.current = null;
+    if (window.history.state && window.history.state.inApp) window.history.back();
+    else goTo({}, { replace: true });
+  }, [goTo]);
 
   // ---- Campaigns (shared with lead forms + stats + management screen) ----
   const [campaignRows, setCampaignRows] = useState([]);
   const [campaignState, setCampaignState] = useState("idle");
-
   const loadCampaigns = useCallback(async () => {
-    setCampaignState("loading");
+    setCampaignState((s) => (s === "ready" ? s : "loading"));
     try {
-      const res = await fetch(API.campaigns);
-      if (!res.ok) throw new Error();
-      const d = await res.json();
+      const d = await callServer(API.campaigns);
       setCampaignRows(Array.isArray(d.campaigns) ? d.campaigns : []);
       setCampaignState("ready");
     } catch {
-      setCampaignState("error");
+      setCampaignState((s) => (s === "ready" ? s : "error"));
     }
   }, []);
-  useEffect(() => { if (session) loadCampaigns(); }, [session, loadCampaigns]);
-
   const saveCampaign = async (row) => {
     try {
-      const res = await fetch(API.campaignSave, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...row, created_by: session.email || "" }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
+      await askServer(API.campaignSave, { ...row, created_by: session.email || "" });
       await loadCampaigns();
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   };
-
   // If the fetch failed we fall back to the built-in list rather than showing
   // an empty campaign picker, which would look like data loss to the user.
   const campaignsValue = useMemo(() => {
@@ -779,85 +1104,80 @@ export default function App() {
     const all = usable ? campaignRows.map((c) => c.name) : CAMPAIGNS_FALLBACK;
     const active = usable ? campaignRows.filter((c) => c.active).map((c) => c.name) : CAMPAIGNS_FALLBACK;
     return { rows: campaignRows, all, active, reload: loadCampaigns, save: saveCampaign, state: campaignState };
-  }, [campaignRows, campaignState, loadCampaigns]);
+  }, [campaignRows, campaignState, loadCampaigns]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Users (team roster + roles) ----
   const [userRows, setUserRows] = useState([]);
-  const [userState, setUserState] = useState("idle");
+  const [userState, setUserState] = useState("idle"); // idle | loading | ready | error
   const loadUsers = useCallback(async () => {
-    setUserState("loading");
-    try {
-      const res = await fetch(API.users);
-      if (!res.ok) throw new Error();
-      const d = await res.json();
-      const rows = (Array.isArray(d) ? d : d.users || []).map((u) => ({
-        email: String(u.email || "").toLowerCase().trim(),
-        name: u.name || "",
-        role: ROLES.some((r) => r.id === u.role) ? u.role : "sales",
-        active: u.active === false || u.active === "false" ? false : true,
-        created_at: u.created_at || "",
-      })).filter((u) => u.email);
-      setUserRows(rows);
-      setUserState(rows.length ? "ready" : "empty");
-    } catch {
-      setUserState("error");
+    setUserState((s) => (s === "ready" ? s : "loading"));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const d = await callServer(API.users);
+        const rows = (Array.isArray(d) ? d : d.users || []).map((u) => ({
+          email: String(u.email || "").toLowerCase().trim(),
+          name: u.name || "",
+          role: ROLES.some((r) => r.id === u.role) ? u.role : "viewer",
+          active: !(u.active === false || String(u.active).toLowerCase() === "false"),
+          created_at: u.created_at || "",
+        })).filter((u) => u.email);
+        if (!rows.length) throw new Error("empty roster");
+        setUserRows(rows);
+        setUserState("ready");
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
     }
+    setUserState((s) => (s === "ready" ? s : "error"));
   }, []);
-  useEffect(() => { if (session) loadUsers(); }, [session, loadUsers]);
+  const me = userRows.find((u) => u.email === myEmail) || null;
+  // Without the server's word on who this is, nothing is shown.
+  const access = userState === "ready" ? (me && me.active ? "ok" : "denied") : userState === "error" ? "error" : "checking";
+  const canEdit = access === "ok" && me.role !== "viewer";
+  const isAdmin = access === "ok" && me.role === "admin";
+  const saveUser = useCallback(async (row) => {
+    try {
+      await askServer(API.userSave, { ...row, email: String(row.email || "").toLowerCase().trim(), created_by: myEmail });
+      await loadUsers();
+      return true;
+    } catch { return false; }
+  }, [myEmail, loadUsers]);
+  const removeUser = useCallback(async (email) => {
+    try {
+      await askServer(API.userDelete, { email: String(email || "").toLowerCase().trim() });
+      await loadUsers();
+      return true;
+    } catch { return false; }
+  }, [loadUsers]);
 
   // ---- Task types (shared by the task form and the tasks screen) ----
   const [taskTypeRows, setTaskTypeRows] = useState([]);
   const [taskTypeState, setTaskTypeState] = useState("idle");
-
   const loadTaskTypes = useCallback(async () => {
-    setTaskTypeState("loading");
+    setTaskTypeState((s) => (s === "ready" ? s : "loading"));
     try {
-      const res = await fetch(API.taskTypes);
-      if (!res.ok) throw new Error();
-      const d = await res.json();
+      const d = await callServer(API.taskTypes);
       const list = Array.isArray(d) ? d : (d.taskTypes || []);
       setTaskTypeRows(list.filter((t) => t && t.type_id && t.label));
       setTaskTypeState("ready");
     } catch {
-      setTaskTypeState("error");
+      setTaskTypeState((s) => (s === "ready" ? s : "error"));
     }
   }, []);
-  useEffect(() => { if (session) loadTaskTypes(); }, [session, loadTaskTypes]);
-
   const saveTaskType = useCallback(async (row) => {
-    try {
-      const res = await fetch(API.taskTypeSave, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(row),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
-      await loadTaskTypes();
-      return true;
-    } catch { return false; }
+    try { await askServer(API.taskTypeSave, row); await loadTaskTypes(); return true; } catch { return false; }
   }, [loadTaskTypes]);
-
   const removeTaskType = useCallback(async (typeId) => {
-    try {
-      const res = await fetch(API.taskTypeDelete, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type_id: typeId }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
-      await loadTaskTypes();
-      return true;
-    } catch { return false; }
+    try { await askServer(API.taskTypeDelete, { type_id: typeId }); await loadTaskTypes(); return true; } catch { return false; }
   }, [loadTaskTypes]);
-
   const taskTypesValue = useMemo(() => {
     const usable = taskTypeState === "ready" && taskTypeRows.length > 0;
-    const rows = usable ? taskTypeRows : TASK_TYPES_FALLBACK;
-    const active = rows.filter((t) => t.active !== false);
+    let rows = usable ? taskTypeRows : TASK_TYPES_FALLBACK;
+    // The system leans on the call type, so it is there even if its row isn't.
+    if (!rows.some((t) => t.type_id === CALL_TYPE)) rows = [TASK_TYPES_FALLBACK[0], ...rows];
     return {
-      rows, active, state: taskTypeState,
+      rows, active: rows.filter((t) => t.active !== false), state: taskTypeState,
       // Falls back to the stored id rather than a generic label, so a task whose
       // type was deleted still shows something meaningful instead of "אחר".
       label: (id) => {
@@ -873,72 +1193,25 @@ export default function App() {
   // Fire-and-forget: a notification that fails must never surface an error on
   // an action that already succeeded, so this deliberately swallows failures.
   const notify = useCallback((event, payload) => {
-    try {
-      fetch(API.notify, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          event,
-          actor: (session && session.email) || "",
-          payload: payload || {},
-        }),
-      }).catch(() => {});
-    } catch { /* ignore */ }
-  }, [session]);
-
-  const removeUser = useCallback(async (email) => {
-    try {
-      const res = await fetch(API.userDelete, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: String(email || "").toLowerCase().trim() }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json().catch(() => ({ ok: true }));
-      if (out && out.ok === false) throw new Error();
-      await loadUsers();
-      return true;
-    } catch {
-      return false;
-    }
-  }, [loadUsers]);
-
-  const saveUser = useCallback(async (row) => {
-    try {
-      const res = await fetch(API.userSave, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...row, email: String(row.email || "").toLowerCase().trim(), created_by: (session && session.email) || "" }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json().catch(() => ({ ok: true }));
-      if (out && out.ok === false) throw new Error();
-      await loadUsers();
-      return true;
-    } catch {
-      return false;
-    }
-  }, [session, loadUsers]);
+    callServer(API.notify, { event, actor: myEmail, payload: { actor_name: (session && session.name) || "", ...(payload || {}) } }).catch(() => {});
+  }, [session, myEmail]);
 
   // ---- Stats (events + costs), fetched once and shared ----
   const [statsData, setStatsData] = useState({ events: [], costs: [] });
   const [statsState, setStatsState] = useState("idle");
   const statsAsked = useRef(false);
   const loadStats = useCallback(async () => {
-    setStatsState("loading");
+    statsAsked.current = true;
+    setStatsState((s) => (s === "ready" ? s : "loading"));
     try {
-      const res = await fetch(API.stats);
-      if (!res.ok) throw new Error();
-      const d = await res.json();
+      const d = await callServer(API.stats);
       setStatsData({ events: d.events || [], costs: Array.isArray(d.costs) ? d.costs : [] });
       setStatsState("ready");
     } catch {
-      setStatsState("error");
+      setStatsState((s) => (s === "ready" ? s : "error"));
     }
   }, []);
-  const ensureStats = useCallback(() => {
-    if (statsAsked.current) return;
-    statsAsked.current = true;
-    loadStats();
-  }, [loadStats]);
-  const reloadStats = useCallback(async () => { statsAsked.current = true; await loadStats(); }, [loadStats]);
+  const ensureStats = useCallback(() => { if (!statsAsked.current) loadStats(); }, [loadStats]);
   const [fx, setFxState] = useState(loadFx);
   const setFx = useCallback((patch) => {
     setFxState((prev) => {
@@ -948,526 +1221,416 @@ export default function App() {
     });
   }, []);
   const statsValue = useMemo(
-    () => ({ events: statsData.events, costs: statsData.costs, state: statsState, ensure: ensureStats, reload: reloadStats, fx, setFx }),
-    [statsData, statsState, ensureStats, reloadStats, fx, setFx]
+    () => ({ events: statsData.events, costs: statsData.costs, state: statsState, ensure: ensureStats, reload: loadStats, fx, setFx }),
+    [statsData, statsState, ensureStats, loadStats, fx, setFx]
   );
 
+  // ---- Leads ----
+  const lastLoad = useRef(0);
   const loadLeads = useCallback(async (silent = false) => {
     if (silent !== true) setStatus("loading");
+    const askedAt = Date.now();
+    lastLoad.current = askedAt;
     try {
-      const res = await fetch(API.leads);
-      if (!res.ok) throw new Error("bad status " + res.status);
-      const data = await res.json();
-      const rows = (data.leads || []).map((l) => ({ ...l, id: String(l.id) }));
-      setLeads(rows);
+      const data = await callServer(API.leads);
+      store.refresh((data.leads || []).filter((l) => l && l.id !== undefined && l.id !== "").map((l) => ({ ...l, id: String(l.id) })), askedAt);
       setServerTick((t) => t + 1);
-      // Keep an open drawer on fresh data — the background refresh used to
-      // update the list only, leaving `selected` frozen at load-time values.
-      setSelected((cur) => {
-        if (!cur) return cur;
-        const next = rows.find((r) => r.id === cur.id);
-        return next ? { ...cur, ...next } : cur;
-      });
       setStatus("ready");
-    } catch (e) {
+    } catch {
       if (silent !== true) setStatus("error");
     }
-  }, []);
-
+  }, [store]);
   // Manual refresh keeps the current screen on-screen (scroll position, open
-  // columns, filters) and spins only the button; a full "loading" state used to
-  // unmount everything on every click.
-  const refresh = useCallback(async () => {
+  // columns, filters) and spins only the button.
+  const refresh = async () => {
     setRefreshing(true);
-    await loadLeads(true);
+    await Promise.all([loadLeads(true), statsAsked.current ? loadStats() : null]);
     setRefreshing(false);
-  }, [loadLeads]);
-
-  useEffect(() => { if (session) loadLeads(); }, [loadLeads, session]);
-
-  // Open the lead named in ?lead=… once the list has arrived (once per load).
-  // The id is captured at first render: the address-bar sync below rewrites
-  // the URL (dropping ?lead) before the leads finish loading.
-  const initialLeadId = useRef(typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("lead") : null);
-  useEffect(() => {
-    if (deepLinkRef.current || !leads.length) return;
-    deepLinkRef.current = true;
-    const id = initialLeadId.current;
-    if (!id) return;
-    const found = leads.find((l) => l.id === String(id));
-    if (found) setSelected(found);
-  }, [leads]);
-
-  // Reflect the current screen + open lead back into the address bar.
-  useEffect(() => {
-    if (!session) return;
-    const p = new URLSearchParams(window.location.search);
-    p.set("view", view);
-    if (selected) p.set("lead", selected.id); else p.delete("lead");
-    const next = `${window.location.pathname}?${p.toString()}`;
-    if (next !== window.location.pathname + window.location.search) {
-      window.history.replaceState(null, "", next);
-    }
-  }, [view, selected, session]);
-
-  // רענון שקט ברקע כל 30 שניות, כדי שסטטוסים שמתעדכנים מבחוץ (למשל התקדמות מסע ליווי משקיעים
-  // דרך לחיצה על קישור במייל) יופיעו בלי צורך ברענון ידני. לא מרענן כשהטאב לא פעיל בדפדפן.
-  useEffect(() => {
-    if (!session) return;
-    const id = setInterval(() => {
-      if (document.visibilityState === "visible") loadLeads(true);
-    }, 30000);
-    return () => clearInterval(id);
-  }, [session, loadLeads]);
-
-  const filtered = useMemo(() => {
-    if (!query.trim()) return leads;
-    const q = normText(query);
-    const qDigits = normPhone(query);
-    return leads.filter((l) => {
-      if (normText(l.name).includes(q) || normText(l.email).includes(q) ||
-          normText(l.referrer).includes(q) || normText(l.phone).includes(q)) return true;
-      return qDigits.length >= 3 && normPhone(l.phone).includes(qDigits);
-    });
-  }, [leads, query]);
-
-  // ---- Leads-screen filters: creation date range, another date field's
-  // range, and stage/group. Independent from the text search above; both
-  // apply together. Only affects the Leads (Pipeline) screen, not the
-  // dashboard's own aggregate numbers. ----
-  const [pf, setPf] = useState({ createdFrom: "", createdTo: "", dateField: "meeting_date", dateFrom: "", dateTo: "", stages: [], campaigns: [], stuck: false });
-  const parseISODateOnly = (s) => {
-    if (!s) return null;
-    const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : null;
   };
-  const pipelineFiltered = useMemo(() => {
-    const hasCreated = pf.createdFrom || pf.createdTo;
-    const hasOther = pf.dateFrom || pf.dateTo;
-    const hasStages = pf.stages.length > 0;
-    const hasCampaigns = pf.campaigns.length > 0;
-    if (!hasCreated && !hasOther && !hasStages && !hasCampaigns && !pf.stuck) return filtered;
-    const cf = parseISODateOnly(pf.createdFrom), ct = parseISODateOnly(pf.createdTo);
-    const df = parseISODateOnly(pf.dateFrom), dt = parseISODateOnly(pf.dateTo);
-    return filtered.filter((l) => {
-      if (hasStages && !pf.stages.includes(l.stage)) return false;
-      if (hasCampaigns && !pf.campaigns.includes(campaignKey(l))) return false;
-      if (pf.stuck && !isStuck(l)) return false;
-      if (hasCreated) {
-        const d = parseDMY(l.created_at);
-        if (!d) return false;
-        if (cf && d < cf) return false;
-        if (ct && d > ct) return false;
-      }
-      if (hasOther) {
-        const d = parseDMY(l[pf.dateField]);
-        if (!d) return false;
-        if (df && d < df) return false;
-        if (dt && d > dt) return false;
-      }
-      return true;
-    });
-  }, [filtered, pf]);
-  // Clicking a dashboard KPI jumps to the Leads screen pre-filtered to the
-  // stages that make up that number.
-  const goToFunnelFilter = (stageIds, stuck = false) => {
-    setPf((f) => ({ ...f, stages: stageIds, stuck }));
+  useEffect(() => {
+    if (!session) return;
+    loadUsers(); loadLeads(); loadCampaigns(); loadTaskTypes();
+  }, [session, loadUsers, loadLeads, loadCampaigns, loadTaskTypes]);
+  // A quiet refresh every 30 seconds while the tab is in front, and as soon as
+  // someone comes back to it (a phone that was in a pocket, for instance).
+  useEffect(() => {
+    if (!session) return undefined;
+    const tick = () => { if (document.visibilityState === "visible" && Date.now() - lastLoad.current > 25000) loadLeads(true); };
+    const id = setInterval(tick, 30000);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(id); document.removeEventListener("visibilitychange", tick); };
+  }, [session, loadLeads]);
+  // What the screens show: the leads, with stage dates completed from the
+  // history where an old move didn't write them.
+  useEffect(() => {
+    if (access === "ok" && leads.some((l) => FUNNEL_STAGES.includes(l.stage))) ensureStats();
+  }, [access, leads, ensureStats]);
+  const shown = useMemo(() => fillStageDates(leads, statsData.events), [leads, statsData.events]);
+  const selected = route.lead ? shown.find((l) => l.id === route.lead) || null : null;
+  useEffect(() => {
+    // The open lead is gone (deleted here or by someone else): close its card.
+    if (route.lead && status === "ready" && serverTick && !leads.some((l) => l.id === route.lead)) goTo({}, { replace: true });
+  }, [route.lead, status, serverTick, leads, goTo]);
+
+  const matches = useMemo(() => searchLeads(shown, query), [shown, query]);
+  const [pf, setPf] = useState(EMPTY_FILTERS);
+  const [leadsMode, setLeadsMode] = useState("kanban"); // kanban | list
+  const pipelineFiltered = useMemo(() => filterLeads(matches, pf), [matches, pf]);
+  // Clicking a number opens the leads that make it up: as a list, and without
+  // whatever was filtered before, so the count on screen is the same count.
+  const openNumber = (stages, stuck = false) => {
+    setQuery("");
+    setPf({ ...EMPTY_FILTERS, stages, stuck });
+    setLeadsMode("list");
     setView("pipeline");
   };
 
   const stats = useMemo(() => {
-    const interested = leads.filter((l) => l.stage === "interested");
-    const closed = leads.filter((l) => l.stage === "closed");
-    // "Active leads" and "potential in the funnel" both count only leads
-    // still actively moving through the funnel (new → contact → meeting →
-    // future → interested) — closed (already won) and lost leads are done,
-    // they no longer represent open activity or potential.
-    const funnelLeads = leads.filter((l) => FUNNEL_STAGES.includes(l.stage));
-    const pipeline = funnelLeads.reduce((s, l) => s + (Number(l.amount) || 0), 0);
-    const committed = [...interested, ...closed].reduce((s, l) => s + (Number(l.amount) || 0), 0);
-    const dueCalls = leads.filter(isCallDue).length;
-    const stuck = funnelLeads.filter(isStuck).length;
-    return { total: funnelLeads.length, interested: interested.length, pipeline, committed, dueCalls, stuck };
-  }, [leads]);
+    const today = startOfToday().getTime();
+    const sum = (ls) => ls.reduce((s, l) => s + (Number(l.amount) || 0), 0);
+    // "Active" and "potential" count only leads still moving through the
+    // funnel; closed (already won) and lost leads are done.
+    const active = shown.filter((l) => FUNNEL_STAGES.includes(l.stage));
+    const yes = shown.filter((l) => l.stage === "interested");
+    const calls = shown.filter((l) => isInPlay(l) && parseDMY(l.next_call)).map((l) => parseDMY(l.next_call).getTime());
+    return {
+      total: active.length, interested: yes.length, pipeline: sum(active),
+      committed: sum(shown.filter((l) => l.stage === "interested" || l.stage === "closed")),
+      stuck: active.filter(isStuck).length,
+      callsToday: calls.filter((t) => t === today).length, callsLate: calls.filter((t) => t < today).length,
+    };
+  }, [shown]);
 
-  // optimistic stage move → POST /crm/lead/stage
-  const moveLead = async (id, stage) => {
-    const lead = leads.find((l) => l.id === id);
-    if (!lead || lead.stage === stage) return;
-    // Moving into "מתלבט" always asks when to follow up, pre-filled with the
-    // lead's next call if one is already set in the future.
-    if (stage === "future") {
-      const cur = parseDMY(lead.next_call);
-      setFollowPrompt({ id, date: cur && cur >= startOfToday() ? lead.next_call : "" });
-      return;
-    }
-    // Re-entering "interested" with an existing journey in progress →
-    // ask whether to resume from the last stage or restart from scratch.
-    const priorStage = Number(lead.journey_stage) || 0;
-    const doneStage = Number(lead.journey_done) || 0;
-    // journey_done holds the last stage the investor approved (not a boolean).
-    // Offer resume whenever a journey has started and hasn't fully completed
-    // (a completed journey has reached the final stage on both fields).
-    const journeyComplete = priorStage >= 6 && doneStage >= 5;
-    if (stage === "interested" && (priorStage > 0 || doneStage > 0) && !journeyComplete) {
-      // Resume from the furthest point reached so we never send an earlier email.
-      const resumeAt = Math.max(priorStage, doneStage) || 1;
-      setJourneyPrompt({ id, resumeStage: resumeAt });
-      return;
-    }
-    // Fresh entry (never started a journey) → start at 0.
-    const isFresh = stage === "interested" && (lead.journey_stage === "" || lead.journey_stage == null);
-    commitMove(id, stage, isFresh ? { journeyStage: 0, journeyDone: 0 } : {});
-  };
-
-  // Performs the actual stage change and syncs to CRM.
-  // opts: { journeyStage, journeyDone } = explicit reset (0 = restart, wipes
-  //          the "done" checkmarks too — a restart must look fully reset,
-  //          not show old approved steps still checked off);
-  //       { resumeStage }  = resume an existing journey → n8n resends the
-  //                          current-stage reminder to investor + admin,
-  //                          and journey_done is left untouched since the
-  //                          investor's real prior approvals still count.
-  const commitMove = async (id, stage, opts = {}) => {
-    const prev = leads;
-    const before = leads.find((l) => l.id === id);
-    const fromStage = (before && before.stage) || "";
-    // stage_since powers the "days in stage" ageing signal.
-    const patch = { stage, stage_since: todayStr() };
-    if (opts.journeyStage != null) patch.journey_stage = opts.journeyStage;
-    if (opts.journeyDone != null) patch.journey_done = opts.journeyDone;
-    if (opts.resumeStage != null) patch.journey_stage = opts.resumeStage;
-    setLeads((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)));
-    if (selected && selected.id === id) setSelected((s) => ({ ...s, ...patch }));
-    try {
-      // Only send journey_stage / journey_done / resume_stage when explicitly
-      // set. Moving a lead OUT of "interested" sends none of these, so the
-      // sheet keeps its existing values.
-      // from_stage / name / changed_by feed the Events log in n8n: the client
-      // already knows the previous stage, so sending it avoids an extra sheet
-      // read on the server for every card move.
-      const body = {
-        id, stage,
-        stage_since: patch.stage_since,
-        from_stage: fromStage,
-        name: (before && before.name) || "",
-        changed_by: session.email || "",
-      };
-      if (opts.journeyStage != null) body.journey_stage = opts.journeyStage;
-      if (opts.journeyDone != null) body.journey_done = opts.journeyDone;
-      if (opts.resumeStage != null) body.resume_stage = opts.resumeStage;
-      const res = await fetch(API.stage, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) throw new Error();
-      // Only the three stages worth interrupting someone for.
-      const STAGE_EVENT = { interested: "lead_interested", closed: "lead_closed", lost: "lead_lost" };
-      if (STAGE_EVENT[stage] && fromStage !== stage) {
-        notify(STAGE_EVENT[stage], {
-          lead_name: (before && before.name) || "",
-          campaign: (before && before.campaign) || "",
-          amount: (before && before.amount) || "",
-          actor_name: (session && session.name) || "",
-        });
-      }
-      // Referral-fee rule (see the effect below): give the undo window time to
-      // pass, then re-read so the task is created / withdrawn from server data.
-      if ((stage === "closed" || fromStage === "closed") && before && isReferralLead(before)) {
-        recentMoves.current[id] = Date.now();
-        setTimeout(() => loadLeads(true), RECENT_MOVE_MS + 500);
-      }
-      if (opts.resumeStage != null) {
-        flash("ממשיך מהשלב האחרון — נשלחה תזכורת");
-      } else {
-        // A mis-drop on the board is the easiest mistake to make here, so the
-        // confirmation doubles as a one-click way back.
-        if (!opts.quiet) {
-          flash("הסטטוס עודכן", "ok", fromStage && fromStage !== stage
-            ? { label: "בטל", run: () => commitMove(id, fromStage, {}) } : null);
-        }
-      }
-      return true;
-    } catch {
-      setLeads(prev); flash("העדכון נכשל — הסטטוס שוחזר", "err");
-      return false;
-    }
-  };
-
-  // Move into "מתלבט" with its follow-up date. The stage move goes first (it
-  // logs the Events row); the date is then saved through updateLead, which
-  // also creates or moves the lead's call task.
-  const confirmFollowUp = async (date) => {
-    const fp = followPrompt;
-    setFollowPrompt(null);
-    if (!fp || !parseDMY(date)) return;
-    const lead = leads.find((l) => l.id === fp.id);
-    if (!lead) return;
-    const ok = await commitMove(fp.id, "future", { quiet: true });
-    if (!ok) return;
-    await updateLead({ ...lead, stage: "future", stage_since: todayStr(), next_call: date },
-      { message: `הליד עבר ל"${stageOf("future").label}" · פולו-אפ ב-${date}` });
-  };
-
-  // Who an automatically created call task belongs to — the same default the
-  // task form uses (Ofer, else whoever is signed in).
-  const callTaskDefaults = () => ({
-    owner: owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : ((session && session.email) || ""),
-    title: taskTypesValue.label(CALL_TYPE) || "שיחה",
-  });
-  const notifyAutoCallTask = (task, leadName) => {
-    const me = String((session && session.email) || "").toLowerCase();
-    if (!task || !task.owner || String(task.owner).toLowerCase() === me) return;
-    notify("task_assigned", {
-      to: task.owner, task_title: task.title, lead_name: leadName || "", due: task.due,
-      actor_name: (session && session.name) || "",
-    });
-  };
-
-  // add lead → POST /crm/lead/add
-  const addLead = async (form) => {
-    try {
-      const res = await fetch(API.add, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      if (!res.ok) throw new Error();
-      const created = await res.json();
-      const createdLead = { ...created, id: String(created.id) };
-      // The add webhook stores a fixed column set that has no owner or tasks,
-      // so both follow straight away through the regular update webhook — the
-      // owner chosen in the form used to be silently dropped here.
-      const follow = {};
-      if (form.owner) follow.owner = form.owner;
-      const sync = syncCallFields({ ...createdLead, next_call: "", tasks: "" },
-        { next_call: form.next_call || "" }, callTaskDefaults());
-      Object.assign(follow, sync.extra);
-      const full = { ...createdLead, ...follow };
-      setLeads((ls) => [full, ...ls]);
-      setAdding(false);
-      flash("הליד נוסף");
-      notify("lead_new", {
-        lead_name: form.name, campaign: form.campaign, amount: form.amount,
-        actor_name: (session && session.name) || "",
-      });
-      if (Object.keys(follow).length) {
-        try {
-          const r2 = await fetch(API.update, {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(full),
-          });
-          if (!r2.ok) throw new Error();
-          notifyAutoCallTask(sync.created, form.name);
-        } catch {
-          flash("הליד נוסף, אבל שמירת הבעלים / משימת השיחה נכשלה — פתח את הליד ושמור שוב", "err");
-        }
-      }
-    } catch {
-      flash("הוספת הליד נכשלה", "err");
-    }
-  };
-
-  // update lead → POST /crm/lead/update
-  // opts.message replaces the success toast; opts.notifyTask sends the usual
-  // "task assigned" email for a task this update created.
-  const updateLead = async (input, opts = {}) => {
-    const prev = leads;
-    const before = leads.find((l) => l.id === input.id);
-    // Keep next_call and the lead's call tasks in step (see syncCallFields).
-    const sync = syncCallFields(before, input, callTaskDefaults());
-    const data = { ...input, ...sync.extra };
-    setLeads((ls) => ls.map((l) => (l.id === data.id ? { ...l, ...data } : l)));
-    if (selected && selected.id === data.id) setSelected((s) => ({ ...s, ...data }));
-    try {
-      const res = await fetch(API.update, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
-      });
-      if (!res.ok) throw new Error();
-      if (opts.notifyTask) notifyAutoCallTask(opts.notifyTask, data.name || (before && before.name));
-      if (opts.message) {
-        flash(opts.message);
-      } else if (sync.created) {
-        flash(`הליד עודכן · נוצרה משימת שיחה ל-${sync.created.due}`);
-        notifyAutoCallTask(sync.created, data.name || (before && before.name));
-      } else if (sync.extra.next_call !== undefined) {
-        flash(sync.extra.next_call ? `הליד עודכן · מועד שיחה הבאה: ${sync.extra.next_call}` : "הליד עודכן · מועד שיחה הבאה נוקה");
-      } else {
-        flash("הליד עודכן");
-      }
-      // Only when ownership actually moved to someone new. An edit that leaves
-      // the owner untouched, or clears it, is not a handover worth an email.
-      const newOwner = String(data.owner == null ? "" : data.owner).trim().toLowerCase();
-      const oldOwner = String((before && before.owner) || "").trim().toLowerCase();
-      if (data.owner !== undefined && newOwner && newOwner !== oldOwner) {
-        notify("owner_changed", {
-          to: newOwner,
-          lead_name: (data.name || (before && before.name)) || "",
-          campaign: (data.campaign || (before && before.campaign)) || "",
-          amount: (data.amount || (before && before.amount)) || "",
-          actor_name: (session && session.name) || "",
-        });
-      }
-    } catch {
-      setLeads(prev); flash("העדכון נכשל", "err");
-    }
-  };
-
-  // delete lead → POST /crm/lead/delete
-  // The lead is archived to the "Deleted" tab in the back office before the row
-  // is removed from Leads, so a deletion is always recoverable from the sheet.
-  const deleteLead = async (lead, reason) => {
-    const prev = leads;
-    setLeads((ls) => ls.filter((l) => l.id !== lead.id));
-    setSelected(null);
-    setConfirmDelete(null);
-    try {
-      const res = await fetch(API.delete, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: lead.id, reason: reason || "", deleted_by: session.email || "" }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
-      flash("הליד נמחק ותועד ביומן המחיקות");
-      notify("lead_deleted", { lead_name: lead.name, actor_name: (session && session.name) || "" });
-    } catch {
-      setLeads(prev); flash("המחיקה נכשלה — הליד שוחזר", "err");
-    }
-  };
-
-  // Renaming a campaign has to rewrite every lead that carries the old name —
-  // leads store the campaign as a plain string, so without this the campaign
-  // would show 0 leads and the statistics would split into two rows.
-  const renameCampaignOnLeads = async (oldName, newName) => {
-    const affected = leads.filter((l) => String(l.campaign || "").trim() === oldName);
-    if (!affected.length) return { moved: 0, failed: 0 };
-    setLeads((ls) => ls.map((l) => (String(l.campaign || "").trim() === oldName ? { ...l, campaign: newName } : l)));
-    let failed = 0;
-    for (const l of affected) {
-      try {
-        const res = await fetch(API.update, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...l, campaign: newName }),
-        });
-        if (!res.ok) throw new Error();
-      } catch { failed++; }
-    }
-    if (failed) await loadLeads(true); // resync: some rows kept the old name
-    return { moved: affected.length - failed, failed };
-  };
-
-  // restore lead → POST /crm/lead/restore
-  // Writes the archived lead back into the Leads sheet and stamps the archive
-  // row as restored, so the deletion stays on record but drops out of the bin.
-  const restoreLead = async (row) => {
-    try {
-      const res = await fetch(API.restore, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: row.id, restored_by: session.email || "" }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
-      await loadLeads(true);
-      flash("הליד שוחזר וחזר למערכת");
-      return true;
-    } catch {
-      flash("השחזור נכשל — הליד נשאר בסל המחיקות", "err");
-      return false;
-    }
-  };
-
-  // Tasks are stored on the lead, so every mutation is an ordinary lead update.
-  const saveTasks = (lead, tasks) => updateLead({ ...lead, tasks: JSON.stringify(tasks) });
-  const toggleTask = (lead, taskId) =>
-    saveTasks(lead, parseTasks(lead).map((t) => (t.id === taskId
-      ? { ...t, done: !t.done, done_at: !t.done ? todayStr() : "" } : t)));
-  const snoozeTask = (lead, taskId, days = 1) =>
-    saveTasks(lead, parseTasks(lead).map((t) => {
-      if (t.id !== taskId) return t;
-      const base = parseDMY(t.due) || startOfToday();
-      base.setDate(base.getDate() + days);
-      return { ...t, due: fmtDMY(base) };
-    }));
-
-  // Assignable owners: active users from the roster, plus anyone already
+  // Assignable people: active users from the roster, plus anyone already
   // carrying leads or tasks (so historical assignments never disappear).
   const owners = useMemo(() => {
-    const set = new Set();
-    userRows.filter((u) => u.active).forEach((u) => set.add(u.email));
+    const set = new Set(userRows.filter((u) => u.active).map((u) => u.email));
     leads.forEach((l) => {
       if (l.owner) set.add(String(l.owner));
       parseTasks(l).forEach((t) => { if (t.owner) set.add(String(t.owner)); });
     });
-    if (session && session.email) set.add(session.email);
     return Array.from(set).filter(Boolean).sort();
-  }, [userRows, leads, session]);
-
-  const usersValue = useMemo(() => {
-    const email = ((session && session.email) || "").toLowerCase();
-    const me = userRows.find((u) => u.email === email) || null;
-    // No roster yet (endpoint missing or sheet empty) → don't lock anyone out.
-    const noRoster = userState !== "ready";
-    return {
-      rows: userRows, state: userState, me,
-      isAdmin: noRoster ? true : !!me && me.role === "admin" && me.active,
-      canEdit: noRoster ? true : !!me && me.active && me.role !== "viewer",
-      emails: owners,
-      save: saveUser, remove: removeUser, reload: loadUsers,
-    };
-  }, [userRows, userState, session, owners, saveUser, removeUser, loadUsers]);
-
-  // One-click follow-up housekeeping from a card / table row, so the two most
-  // common edits don't require opening the drawer.
-  const snoozeCall = (lead, days = 1) => {
-    const base = parseDMY(lead.next_call) || startOfToday();
-    base.setDate(base.getDate() + days);
-    updateLead({ ...lead, next_call: fmtDMY(base) });
+  }, [userRows, leads]);
+  const usersValue = useMemo(
+    () => ({ rows: userRows, state: userState, me, isAdmin, canEdit, emails: owners, save: saveUser, remove: removeUser, reload: loadUsers }),
+    [userRows, userState, me, isAdmin, canEdit, owners, saveUser, removeUser, loadUsers]
+  );
+  const mayEdit = () => {
+    if (canEdit) return true;
+    flash("יש לך הרשאת צפייה בלבד, ולכן השינוי לא נשמר", "err");
+    return false;
   };
-  const markContacted = (lead) => updateLead({ ...lead, last_contact: todayStr() });
+  const myName = (me && me.name) || (session && session.name) || "";
+
+  // ---- Changing a lead ----
+  // Who an automatically created task belongs to — the same default the task
+  // form uses (Ofer, else whoever is signed in).
+  const autoOwner = () => (owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : myEmail);
+  const tellAssignee = (task, leadName) => {
+    if (!task || !task.owner || String(task.owner).toLowerCase() === myEmail) return;
+    notify("task_assigned", { to: task.owner, task_title: task.title, lead_name: leadName || "", due: task.due });
+  };
+  const sendFields = (id) => async (loads) => {
+    const body = { id, ...Object.assign({}, ...loads.map((x) => x.fields)) };
+    const tasks = loads.flatMap((x) => x.tasks), notes = loads.flatMap((x) => x.notes);
+    if (tasks.length || notes.length) body._ops = { tasks, notes };
+    const out = await callServer(API.update, body);
+    if (out && out.ok === false) throw new Error(out.reason || "refused");
+    // The lists as they are now on the server, with whatever others added.
+    const merged = {};
+    if (tasks.length && typeof out.tasks === "string") merged.tasks = out.tasks;
+    if (notes.length && typeof out.summary === "string") merged.summary = out.summary;
+    return merged;
+  };
+  // The one door for changing a lead's fields. `change` holds only what
+  // changes; when it depends on the lead itself (adding to its tasks or notes)
+  // it is a function of the lead, so that a retry works on the current lead.
+  // opts: message — instead of the usual toast; quiet — no toast; tell — tasks
+  // whose owners get a "task assigned" email once the save went through.
+  const updateLead = async (id, change, opts = {}) => {
+    const before = store.get(id);
+    if (!before || !mayEdit()) return false;
+    const asked = typeof change === "function" ? change(before) : change;
+    // Keep next_call and the lead's call tasks in step (see syncCallFields).
+    const sync = syncCallFields(before, asked, { owner: autoOwner(), title: taskTypesValue.label(CALL_TYPE) || "שיחה" });
+    const wanted = { ...asked, ...sync.extra };
+    const patch = {};
+    Object.keys(wanted).forEach((k) => {
+      if (String(wanted[k] == null ? "" : wanted[k]) !== String(before[k] == null ? "" : before[k])) patch[k] = wanted[k];
+    });
+    if (!Object.keys(patch).length) return true;
+    const { tasks, summary, ...fields } = patch;
+    const load = {
+      fields,
+      tasks: tasks === undefined ? [] : taskOps(parseTasks(before), parseTasks(patch)),
+      notes: summary === undefined ? [] : noteOps(before.summary, summary),
+    };
+    try {
+      await store.save(id, patch, { merge: "fields", load, send: sendFields(String(id)) });
+    } catch (e) {
+      flash(e && e.message === "not_found" ? "הליד כבר לא קיים במערכת, והשינוי לא נשמר" : "לא נשמר. השינוי לא הגיע לשרת", "err",
+        e && e.message === "not_found" ? null : { label: "לנסות שוב", run: () => updateLead(id, change, opts) });
+      return false;
+    }
+    const name = patch.name || before.name;
+    (opts.tell || []).forEach((t) => tellAssignee(t, name));
+    if (sync.created && !opts.tell) tellAssignee(sync.created, name);
+    if (!opts.quiet) {
+      flash(opts.message || (sync.created ? `נשמר · נוצרה משימת שיחה ל-${sync.created.due}`
+        : sync.extra.next_call !== undefined ? (sync.extra.next_call ? `נשמר · השיחה הבאה: ${sync.extra.next_call}` : "נשמר · אין שיחה הבאה") : "נשמר"), "ok", opts.action || null);
+    }
+    // Only when the lead actually moved to someone new. An edit that leaves the
+    // owner untouched, or clears it, is not a handover worth an email.
+    const newOwner = String(patch.owner || "").trim().toLowerCase();
+    if (newOwner && newOwner !== String(before.owner || "").trim().toLowerCase()) {
+      notify("owner_changed", { to: newOwner, lead_name: name || "", campaign: patch.campaign || before.campaign || "", amount: patch.amount || before.amount || "" });
+    }
+    return true;
+  };
+  const changeTasks = (id, fn, opts) => updateLead(id, (l) => ({ tasks: JSON.stringify(fn(parseTasks(l))) }), opts);
+  const toggleTask = (lead, taskId) => changeTasks(lead.id, (ts) => ts.map((t) => (t.id === taskId
+    ? { ...t, done: !t.done, done_at: !t.done ? todayStr() : "" } : t)));
+  const snoozeToast = (due) => `נדחה ל${fmtDay(parseDMY(due))}`;
+  const snoozeTask = (lead, taskId, days = 1) => {
+    const t = parseTasks(lead).find((x) => x.id === taskId);
+    if (!t) return;
+    const due = snoozed(t.due, days);
+    changeTasks(lead.id, (ts) => ts.map((x) => (x.id === taskId ? { ...x, due } : x)), { message: snoozeToast(due) });
+  };
+  const snoozeCall = (lead, days = 1) => {
+    const due = snoozed(lead.next_call, days);
+    updateLead(lead.id, { next_call: due }, { message: snoozeToast(due) });
+  };
+
+  // ---- Moving a lead between stages ----
+  // Four stages need something on the way in, and open a window first: when to
+  // follow up, what the investor is about to receive, why it didn't work out.
+  const moveLead = (id, stage) => {
+    const lead = store.get(id);
+    if (!lead || lead.stage === stage || !mayEdit()) return;
+    if (stage === "future") setPrompt({ kind: "follow", id: lead.id });
+    else if (stage === "interested") setPrompt({ kind: "journey", id: lead.id });
+    else if (stage === "lost") setPrompt({ kind: "lost", id: lead.id });
+    else commitMove(lead.id, stage);
+  };
+  // Performs the move. opts:
+  //   fields  — saved on the lead together with the move
+  //   journey — { start: true } sends the investor the first email;
+  //             { resume: n } sends email n again, with a reminder on top;
+  //             left out, the move sends the investor nothing
+  //   since   — the stage date to write (undo puts the old one back)
+  const recentMoves = useRef({});
+  const commitMove = async (id, stage, { fields = {}, journey = null, since = "", message = "", undo = true } = {}) => {
+    const before = store.get(id);
+    if (!before || !mayEdit()) return false;
+    const from = before.stage || "";
+    const patch = { ...fields, stage };
+    if (from !== stage) patch.stage_since = since || todayStr();
+    const body = {
+      id: String(id), stage, from_stage: from, name: patch.name || before.name || "", changed_by: (session && session.email) || "",
+      stage_since: patch.stage_since || before.stage_since || "", fields, start_journey: !!journey,
+    };
+    if (journey && journey.resume) {
+      body.resume_stage = journey.resume;
+      patch.journey_stage = journey.resume;
+    } else if (journey) {
+      Object.assign(patch, { journey_stage: 1, journey_done: 0 });
+      Object.assign(body, { journey_stage: 0, journey_done: 0 });
+    }
+    try {
+      await store.save(id, patch, { send: async () => { const out = await callServer(API.stage, body); if (out && out.ok === false) throw new Error(out.reason || "refused"); } });
+    } catch {
+      flash("השלב לא נשמר, והליד חזר למקומו", "err", { label: "לנסות שוב", run: () => commitMove(id, stage, { fields, journey, since, message, undo }) });
+      return false;
+    }
+    if (from !== stage) {
+      setStatsData((d) => ({ ...d, events: d.events.concat([{ event_id: `${Date.now()}-${id}`, lead_id: String(id), lead_name: before.name || "", from_stage: from, to_stage: stage, changed_at: todayStr(), changed_by: (session && session.email) || "" }]) }));
+      const EVENT = { interested: "lead_interested", closed: "lead_closed", lost: "lead_lost" };
+      if (EVENT[stage] && !since) notify(EVENT[stage], { lead_id: String(id), lead_name: before.name || "", campaign: before.campaign || "", amount: patch.amount || before.amount || "" });
+      if (stage === "closed" || from === "closed") {
+        // Leave the undo window time to pass before the referral-fee rule looks.
+        recentMoves.current[id] = Date.now();
+        setTimeout(() => loadLeads(true), RECENT_MOVE_MS + 500);
+      }
+    }
+    const back = !journey && undo && from !== stage
+      ? { label: "בטל", run: () => commitMove(id, from, { undo: false, since: before.stage_since || before.created_at || "", message: `הליד חזר ל"${stageOf(from).label}"`,
+          fields: Object.fromEntries(Object.keys(fields).map((k) => [k, before[k] == null ? "" : before[k]])) }) } : null;
+    if (message !== null) flash(message || `הליד עבר ל"${stageOf(stage).label}"`, "ok", back);
+    return true;
+  };
+  // Into "מתלבט", with the date to come back to the lead. The date goes through
+  // updateLead, which also creates or moves the lead's call task.
+  const moveToFollowUp = async (id, date) => {
+    setPrompt(null);
+    if (!parseDMY(date)) return;
+    if (await commitMove(id, "future", { message: null })) {
+      await updateLead(id, { next_call: date }, { message: `הליד עבר ל"${stageOf("future").label}" · לחזור אליו ב${fmtDay(parseDMY(date))}` });
+    }
+  };
+  // Email n to an investor whose journey is under way.
+  const sendJourneyStep = async (lead, n) => {
+    setPrompt(null);
+    const patch = { journey_stage: n, journey_done: Math.max(Number(lead.journey_done) || 0, n - 1) };
+    if (n === 4 && lead.stage !== "closed") Object.assign(patch, { stage: "closed", stage_since: todayStr() });
+    try {
+      await store.save(lead.id, patch, { send: async () => { await askServer(API.journeySend, { id: lead.id, stage: n, by: (session && session.email) || "" }); } });
+      flash(n === 4 ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"` : `המייל של שלב ${n} נשלח ל${dash(lead.name)}`);
+      setTimeout(() => loadLeads(true), 6000);
+    } catch {
+      flash("המייל לא נשלח, ושום דבר לא השתנה", "err");
+    }
+  };
+
+  // The call summary: one save for what used to be four separate actions.
+  const saveCallSummary = async (id, { answered, note, next, stage, reason }) => {
+    setPrompt(null);
+    const said = note.trim();
+    const text = answered ? said : (said ? `אין מענה. ${said}` : "אין מענה");
+    const lead = store.get(id);
+    if (!lead) return;
+    const ok = await updateLead(id, (l) => {
+      const out = {};
+      if (text) out.summary = withNote(l.summary, newNote(text, myName));
+      if (answered) {
+        // The call took place: its task is done, and the next one is a new task.
+        out.last_contact = todayStr();
+        out.next_call = next;
+        const kept = parseTasks(l).map((t) => (isOpenCall(t) && (t.due === l.next_call || parseDMY(t.due) <= startOfToday()) ? { ...t, done: true, done_at: todayStr() } : t));
+        if (next) kept.push({ id: newTaskId(), title: taskTypesValue.label(CALL_TYPE) || "שיחה", type: CALL_TYPE, due: next, owner: l.owner || autoOwner(), done: false, created_at: todayStr(), auto: true });
+        out.tasks = JSON.stringify(kept);
+      } else if (next) {
+        out.next_call = next; // nobody answered: the same call moves to its new day
+      }
+      return out;
+    }, { message: next ? `נשמר · השיחה הבאה ב${fmtDay(parseDMY(next))}` : "סיכום השיחה נשמר" });
+    if (!ok || !stage || stage === lead.stage) return;
+    if (stage === "interested") moveLead(id, stage);
+    else if (stage === "lost") commitMove(id, stage, { fields: { lost_reason: reason || "" } });
+    else commitMove(id, stage);
+  };
+
+  // add lead → POST /crm/lead/add
+  const addLead = async (form) => {
+    if (!mayEdit()) return false;
+    const sync = syncCallFields({ ...form, next_call: "", tasks: "" }, { next_call: form.next_call || "" }, { owner: form.owner || autoOwner(), title: taskTypesValue.label(CALL_TYPE) || "שיחה" });
+    const toJourney = form.stage === "interested";
+    const row = { ...form, ...sync.extra, stage: form.stage || "new", stage_since: todayStr() };
+    let created;
+    try {
+      created = await callServer(API.add, row);
+      if (!created || !created.id) throw new Error("no id");
+    } catch {
+      flash("הליד לא נשמר. הפרטים נשארו בטופס", "err");
+      return false;
+    }
+    const lead = { ...row, ...created, id: String(created.id) };
+    store.add(lead);
+    closeWindow();
+    flash(`${lead.name} נוסף לרשימה`);
+    notify("lead_new", { lead_id: lead.id, lead_name: form.name, campaign: form.campaign, amount: form.amount });
+    tellAssignee(sync.created, form.name);
+    if (toJourney) setPrompt({ kind: "journey", id: lead.id });
+    return true;
+  };
+
+  // delete lead → POST /crm/lead/delete. The whole row is kept in the "Deleted"
+  // tab, so a deletion can always be undone from the recycle bin.
+  const deleteLead = async (lead, reason) => {
+    setPrompt(null);
+    if (routeRef.current.lead === lead.id) closeWindow();
+    const row = store.remove(lead.id);
+    try {
+      await askServer(API.delete, { id: lead.id, reason: reason || "", deleted_by: (session && session.email) || "" });
+      flash(`${lead.name} עבר לסל המחזור`);
+      notify("lead_deleted", { lead_name: lead.name });
+    } catch {
+      if (row) store.putBack(row);
+      flash("המחיקה נכשלה, והליד נשאר", "err");
+    }
+  };
+  const restoreLead = async (row) => {
+    try {
+      await askServer(API.restore, { id: row.id, restored_by: (session && session.email) || "" });
+      await loadLeads(true);
+      flash(`${row.name || "הליד"} חזר לרשימה`);
+      return true;
+    } catch {
+      flash("השחזור נכשל, והליד נשאר בסל המחזור", "err");
+      return false;
+    }
+  };
+  // Renaming a campaign has to reach every lead that carries the old name:
+  // leads store the campaign as plain text.
+  const renameCampaignOnLeads = async (oldName, newName) => {
+    const affected = leads.filter((l) => String(l.campaign || "").trim() === oldName);
+    const done = await Promise.all(affected.map((l) => store.save(l.id, { campaign: newName },
+      { merge: "fields", load: { fields: { campaign: newName }, tasks: [], notes: [] }, send: sendFields(l.id) }).then(() => true, () => false)));
+    const failed = done.filter((ok) => !ok).length;
+    return { moved: affected.length - failed, failed };
+  };
 
   // ---- Referral fee ----
-  // A lead that came in as a referral ("הפניה") and reaches "סגר" — by hand or
-  // when the investor journey completes — gets one task for Ofer: pay the
-  // referrer. Runs on fresh server data only, once per lead+stage per session.
-  // The task can only be marked done, never deleted, so it is never recreated;
-  // an open one is withdrawn if the lead leaves "סגר" before it was paid.
-  const recentMoves = useRef({});
+  // When a lead closes, by hand or because the investor's money arrived, the
+  // mark beside the referrer's name decides (see feeTasks). Runs on fresh server
+  // data only, and once per lead and state in a session.
   const feeHandled = useRef(new Set());
   useEffect(() => {
-    if (!serverTick || !usersValue.canEdit) return;
-    const now = Date.now();
-    leads.forEach((l) => {
-      if (now - (recentMoves.current[l.id] || 0) < RECENT_MOVE_MS) return; // still undoable
-      const tasks = parseTasks(l);
-      const fee = tasks.find((t) => t.type === REFERRAL_FEE_TYPE);
-      const key = `${l.id}:${l.stage}`;
-      if (l.stage === "closed" && isReferralLead(l) && !fee) {
-        if (feeHandled.current.has(key)) return;
-        feeHandled.current.add(key);
-        const owner = callTaskDefaults().owner;
-        const task = {
-          id: `fee_${l.id}`, title: referralFeeTitle(l), type: REFERRAL_FEE_TYPE,
-          due: todayStr(), owner, done: false, created_at: todayStr(), auto: true,
-        };
-        updateLead({ ...l, tasks: JSON.stringify([...tasks, task]) }, {
-          notifyTask: task,
-          message: `${l.name} סגר · נוצרה ל${ownerLabel(owner, userRows)} משימת תשלום דמי הפניה`,
-        });
-      } else if (l.stage !== "closed" && fee && !fee.done && fee.auto) {
-        if (feeHandled.current.has(key)) return;
-        feeHandled.current.add(key);
-        updateLead({ ...l, tasks: JSON.stringify(tasks.filter((t) => t.id !== fee.id)) }, {
-          message: `${l.name} כבר לא בסטטוס סגר · משימת דמי ההפניה הוסרה`,
-        });
-      }
+    if (!serverTick || !canEdit) return;
+    shown.forEach((l) => {
+      if (Date.now() - (recentMoves.current[l.id] || 0) < RECENT_MOVE_MS) return; // still undoable
+      const key = `${l.id}:${l.stage}:${feeMark(l)}`;
+      if (feeHandled.current.has(key) || !feeTasks(l, autoOwner())) return;
+      feeHandled.current.add(key);
+      const added = feeTasks(l, autoOwner()).filter((t) => !parseTasks(l).some((x) => x.id === t.id));
+      changeTasks(l.id, (ts) => feeTasks({ ...l, tasks: JSON.stringify(ts) }, autoOwner()) || ts, {
+        tell: added,
+        message: !added.length ? `המשימה של דמי ההפניה עודכנה אצל ${l.name}`
+          : added[0].ask ? `${l.name} סגר · ${ownerLabel(added[0].owner, userRows)} קיבל משימה להחליט אם מגיעים דמי הפניה`
+          : `${l.name} סגר · נפתחה ל${ownerLabel(added[0].owner, userRows)} משימת תשלום דמי הפניה`,
+      });
     });
-  }, [serverTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [serverTick, canEdit]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The mark itself, set beside the referrer's name or straight from the task.
+  const setFeeMark = (lead, mark) => {
+    const next = feeTasks({ ...lead, referral_fee: mark }, autoOwner());
+    const added = next ? next.filter((t) => !parseTasks(lead).some((x) => x.id === t.id)) : [];
+    return updateLead(lead.id, (l) => {
+      const ts = feeTasks({ ...l, stage_since: lead.stage_since, referral_fee: mark }, autoOwner());
+      return ts ? { referral_fee: mark, tasks: JSON.stringify(ts) } : { referral_fee: mark };
+    }, {
+      tell: added,
+      message: added.length ? `נשמר · נפתחה משימת תשלום ל${ownerLabel(added[0].owner, userRows)}`
+        : mark === FEE_YES ? "נשמר · משימת תשלום תיפתח כשהליד יסגור" : mark === FEE_NO ? "נשמר · לא מגיעים דמי הפניה" : "נשמר · עוד לא הוחלט",
+    });
+  };
 
   if (!session) {
     return <LoginScreen onCredential={handleGoogleCredential} error={authError} checking={authChecking} />;
   }
+  if (access === "denied" || access === "error") {
+    return <NoAccess kind={access} email={session.email} onRetry={() => { loadUsers(); loadLeads(); }} onSignOut={signOut} />;
+  }
+
+  const ready = access === "ok" && status === "ready";
+  const promptLead = prompt && prompt.id ? shown.find((l) => l.id === prompt.id) : null;
+  const work = { onOpen: openLead, onToggle: toggleTask, onSnoozeTask: snoozeTask, onSnoozeCall: snoozeCall, onSummary: (l) => mayEdit() && setPrompt({ kind: "summary", id: l.id }), onFee: setFeeMark };
+  const nav = [
+    { id: "dashboard", label: "היום שלי", icon: LayoutDashboard },
+    { id: "pipeline", label: "לידים", icon: Users },
+    { id: "tasks", label: "משימות", icon: ClipboardCheck },
+    { id: "journey", label: "ליווי משקיעים", short: "ליווי", icon: Target },
+    { id: "stats", label: "נתונים", icon: BarChart3 },
+    { id: "campaigns", label: "קמפיינים", icon: Megaphone, admin: true },
+    { id: "notifications", label: "התראות", icon: Bell },
+    { id: "users", label: "משתמשים", icon: UserCog, admin: true },
+  ].filter((n) => !n.admin || isAdmin);
+  const mainNav = nav.slice(0, 4), moreNav = nav.slice(4);
+  const allowed = nav.some((n) => n.id === view);
+  const calls = [
+    stats.callsLate > 0 && { text: isMobile ? stats.callsLate : `${stats.callsLate} באיחור`, title: `${countOf(stats.callsLate, "שיחה אחת", "שיחות")} באיחור`, bad: true },
+    stats.callsToday > 0 && { text: isMobile ? stats.callsToday : `${stats.callsToday} להיום`, title: `${countOf(stats.callsToday, "שיחה אחת", "שיחות")} להיום` },
+  ].filter(Boolean);
 
   return (
     <CampaignsCtx.Provider value={campaignsValue}>
@@ -1483,162 +1646,145 @@ export default function App() {
             <div style={styles.brandLogoWrap}><img src="/Logo.jpg" alt="Kappa Real Estate Investments" style={styles.brandLogoImg} /></div>
           </div>
           <nav style={styles.nav}>
-            <NavItem icon={<LayoutDashboard size={19} />} label="דשבורד" active={view === "dashboard"} onClick={() => setView("dashboard")} />
-            <NavItem icon={<Users size={19} />} label="לידים" active={view === "pipeline"} onClick={() => setView("pipeline")} />
-            <NavItem icon={<CalendarClock size={19} />} label="משימות" active={view === "tasks"} onClick={() => setView("tasks")} />
-            {usersValue.isAdmin && (
-              <NavItem icon={<Megaphone size={19} />} label="קמפיינים" active={view === "campaigns"} onClick={() => setView("campaigns")} />
-            )}
-            <NavItem icon={<Target size={19} />} label="ליווי משקיעים" active={view === "journey"} onClick={() => setView("journey")} />
-            <NavItem icon={<Bell size={19} />} label="התראות" active={view === "notifications"} onClick={() => setView("notifications")} />
-            {usersValue.isAdmin && (
-              <NavItem icon={<UserCog size={19} />} label="משתמשים" active={view === "users"} onClick={() => setView("users")} />
-            )}
+            {nav.map((n) => <NavItem key={n.id} icon={<n.icon size={19} />} label={n.label} active={view === n.id} onClick={() => setView(n.id)} />)}
           </nav>
           <div style={styles.sidebarFoot}>
-            {usersValue.canEdit && (
-              <button style={styles.addBtn} onClick={() => setAdding(true)}><Plus size={18} /> ליד חדש</button>
-            )}
+            {canEdit && <button style={styles.addBtn} onClick={() => goTo({ add: true })}><Plus size={18} /> ליד חדש</button>}
           </div>
         </aside>
       )}
 
       <main style={{ ...styles.main, ...(isMobile ? styles.mainMobile : {}) }}>
         <header style={{ ...styles.topbar, ...(isMobile ? styles.topbarMobile : {}) }}>
-          <div style={styles.searchWrap}>
-            <Search size={18} color="#94A3B8" />
-            <input ref={searchRef} style={styles.search} placeholder={isMobile ? "חיפוש…" : "חיפוש לפי שם, טלפון, אימייל, מפנה…"} value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Escape" && query) { e.stopPropagation(); setQuery(""); } }} />
-            {query && (
-              <button className="search-clear" style={styles.searchClear} onClick={() => { setQuery(""); if (searchRef.current) searchRef.current.focus(); }}
-                title="נקה חיפוש" aria-label="נקה חיפוש">
-                <X size={15} />
-              </button>
-            )}
-          </div>
+          <SearchBox query={query} onQuery={setQuery} results={view === "pipeline" ? null : matches} onOpen={openLead} isMobile={isMobile} />
           <button style={styles.refreshBtn} onClick={refresh} title="רענן" aria-label="רענן">
             <RefreshCw size={16} className={refreshing || status === "loading" ? "spin" : ""} />
           </button>
-          {usersValue.isAdmin && (
-            <button style={styles.refreshBtn} onClick={() => setBinOpen(true)} title="סל המחיקות" aria-label="סל המחיקות">
+          {isAdmin && !isMobile && (
+            <button style={styles.refreshBtn} onClick={() => setBinOpen(true)} title="סל המחזור" aria-label="סל המחזור">
               <Archive size={16} />
             </button>
           )}
-          {stats.dueCalls > 0 && (
-            <div style={{ ...styles.dueBadge, ...(isMobile ? styles.dueBadgeMobile : {}) }}><CalendarClock size={16} />{isMobile ? ` ${stats.dueCalls}` : ` ${stats.dueCalls} שיחות להיום`}</div>
+          {ready && calls.length > 0 && (
+            <button style={{ ...styles.dueBadge, ...(isMobile ? styles.dueBadgeMobile : {}) }} onClick={() => setView("dashboard")} title={calls.map((c) => c.title).join(", ")} aria-label={calls.map((c) => c.title).join(", ")}>
+              <Phone size={15} />
+              {calls.map((c) => <span key={c.title} style={{ ...styles.dueBadgePart, ...(c.bad ? styles.dueBadgeLate : {}) }}>{c.text}</span>)}
+            </button>
           )}
           <div style={styles.userChip} title={session.email}>
             {session.picture
               ? <img src={session.picture} alt={session.name} style={styles.userAvatarImg} referrerPolicy="no-referrer" />
               : <div style={styles.userAvatarFallback}>{initials(session.name)}</div>}
             {!isMobile && <span style={styles.userChipName}>{session.name}</span>}
-            <button style={styles.userSignOutBtn} onClick={signOut} title="התנתק" aria-label="התנתק">
-              <LogOut size={15} />
-            </button>
+            {!isMobile && (
+              <button style={styles.userSignOutBtn} onClick={signOut} title="התנתק" aria-label="התנתק">
+                <LogOut size={15} />
+              </button>
+            )}
           </div>
         </header>
 
-        <div style={{ ...styles.content, ...(isMobile ? styles.contentMobile : {}) }}>
-          {status === "loading" && <Loading />}
+        <div ref={page} data-page="1" style={{ ...styles.content, ...(isMobile ? styles.contentMobile : {}) }}>
+          {status !== "error" && !ready && <Loading />}
           {status === "error" && <ErrorState onRetry={() => loadLeads()} />}
-          {status === "ready" && !usersValue.canEdit && (
+          {ready && !canEdit && (
             <div style={styles.dupBox}>
-              <AlertCircle size={15} />
+              <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
               <div>
                 <strong>הרשאת צפייה בלבד.</strong>
-                <div style={styles.dupRow}>
-                  אפשר לצפות בכל הנתונים, אבל לא לערוך לידים, לשנות שלבים או להוסיף רשומות.
-                  לשינוי ההרשאה יש לפנות למנהל המערכת.
-                </div>
+                <div style={styles.dupRow}>אפשר לראות את כל הנתונים, אבל לא לשנות אותם. מנהל המערכת יכול לשנות את ההרשאה.</div>
               </div>
             </div>
           )}
-          {status === "ready" && view === "dashboard" && <Analytics stats={stats} leads={filtered} allLeads={leads} onOpen={setSelected} onFilterClick={goToFunnelFilter} session={session} flash={flash} />}
-          {status === "ready" && view === "pipeline" && (
-            <Pipeline leads={pipelineFiltered} allLeads={leads} onOpen={setSelected} onSave={updateLead} canEdit={usersValue.canEdit} onMove={moveLead} dragId={dragId} setDragId={setDragId} isMobile={isMobile} filters={pf} onFiltersChange={setPf} onSnooze={snoozeCall} onContacted={markContacted} />
+          {ready && !allowed && (
+            <div style={styles.centerState}><Lock size={34} color="#94A3B8" /><p style={styles.stateText}>המסך הזה פתוח למנהלים בלבד.</p></div>
           )}
-          {status === "ready" && view === "tasks" && (
-            <TasksBoard leads={leads} session={session} onOpen={setSelected} onToggle={toggleTask} onSnooze={snoozeTask} flash={flash} />
+          {ready && view === "dashboard" && <Today leads={shown} stats={stats} session={session} name={myName} work={work} onNumber={openNumber} onStats={() => setView("stats")} isMobile={isMobile} />}
+          {ready && view === "pipeline" && (
+            <Pipeline leads={pipelineFiltered} allLeads={shown} mode={leadsMode} setMode={setLeadsMode} onOpen={openLead} onSave={updateLead} canEdit={canEdit} onMove={moveLead}
+              dragId={dragId} setDragId={setDragId} isMobile={isMobile} filters={pf} onFiltersChange={setPf} work={work} />
           )}
-          {status === "ready" && view === "notifications" && <NotificationsScreen session={session} flash={flash} />}
-          {status === "ready" && view === "users" && usersValue.isAdmin && <UsersAdmin session={session} flash={flash} leads={leads} />}
-          {status === "ready" && view === "campaigns" && usersValue.isAdmin && (
-            <CampaignsAdmin leads={leads} session={session} flash={flash} onRenameLeads={renameCampaignOnLeads} />
+          {ready && view === "tasks" && <TasksBoard leads={shown} session={session} work={work} flash={flash} isMobile={isMobile} />}
+          {ready && view === "journey" && (
+            <JourneyBoard leads={shown.filter(inJourney)} onOpen={openLead} canEdit={canEdit}
+              onStart={(l) => setPrompt({ kind: "journey", id: l.id })} onSend={(l, n) => setPrompt({ kind: "send", id: l.id, n })}
+              onFinish={(l) => updateLead(l.id, { journey_stage: JOURNEY_LAST, journey_done: JOURNEY_LAST - 1 }, {
+                message: `הליווי של ${l.name} סומן כהסתיים`,
+                action: { label: "בטל", run: () => updateLead(l.id, { journey_stage: l.journey_stage, journey_done: l.journey_done }, { message: "הליווי חזר לרשימה" }) },
+              })} />
           )}
-          {status === "ready" && view === "journey" && (
-            <JourneyBoard leads={leads.filter((l) => l.stage === "interested")} onOpen={setSelected} />
-          )}
+          {ready && view === "stats" && <StatsScreen leads={shown} />}
+          {ready && view === "notifications" && <NotificationsScreen session={session} flash={flash} />}
+          {ready && view === "users" && isAdmin && <UsersAdmin session={session} flash={flash} leads={shown} />}
+          {ready && view === "campaigns" && isAdmin && <CampaignsAdmin leads={shown} session={session} flash={flash} onRenameLeads={renameCampaignOnLeads} />}
         </div>
       </main>
 
       {isMobile && (
         <>
-          {usersValue.canEdit && (
-            <button style={styles.fab} onClick={() => setAdding(true)} aria-label="ליד חדש"><Plus size={26} /></button>
+          {canEdit && !moreOpen && (
+            <button style={styles.fab} onClick={() => goTo({ add: true })} aria-label="ליד חדש"><Plus size={26} /></button>
+          )}
+          {moreOpen && (
+            <div style={styles.moreBack} onClick={() => setMoreOpen(false)}>
+              <div style={styles.moreSheet} role="menu" onClick={(e) => e.stopPropagation()}>
+                {moreNav.map((n) => (
+                  <button key={n.id} role="menuitem" style={{ ...styles.moreItem, ...(view === n.id ? styles.moreItemOn : {}) }} onClick={() => setView(n.id)}><n.icon size={20} /> {n.label}</button>
+                ))}
+                {isAdmin && <button role="menuitem" style={styles.moreItem} onClick={() => { setMoreOpen(false); setBinOpen(true); }}><Archive size={20} /> סל המחזור</button>}
+                <button role="menuitem" style={styles.moreItem} onClick={signOut}><LogOut size={20} /> התנתקות</button>
+              </div>
+            </div>
           )}
           <nav style={styles.bottomNav}>
-            <BottomNavItem icon={<LayoutDashboard size={22} />} label="דשבורד" active={view === "dashboard"} onClick={() => setView("dashboard")} />
-            <BottomNavItem icon={<Users size={22} />} label="לידים" active={view === "pipeline"} onClick={() => setView("pipeline")} />
-            <BottomNavItem icon={<CalendarClock size={22} />} label="משימות" active={view === "tasks"} onClick={() => setView("tasks")} />
-            <BottomNavItem icon={<Megaphone size={22} />} label="קמפיינים" active={view === "campaigns"} onClick={() => setView("campaigns")} />
-            <BottomNavItem icon={<Target size={22} />} label="ליווי" active={view === "journey"} onClick={() => setView("journey")} />
+            {mainNav.map((n) => <BottomNavItem key={n.id} icon={<n.icon size={22} />} label={n.short || n.label} active={!moreOpen && view === n.id} onClick={() => setView(n.id)} />)}
+            <BottomNavItem icon={<MoreHorizontal size={22} />} label="עוד" active={moreOpen || moreNav.some((n) => n.id === view)} onClick={() => setMoreOpen((v) => !v)} />
           </nav>
         </>
       )}
 
-      {selected && (
-        <LeadDrawer lead={selected} onClose={() => setSelected(null)}
-          onMove={(s) => moveLead(selected.id, s)} onSave={updateLead}
-          onRequestDelete={() => setConfirmDelete(selected)}
-          session={session} owners={owners} onSaveTasks={saveTasks} onNotify={notify} />
+      {ready && selected && (
+        <LeadDrawer key={selected.id} lead={selected} onClose={closeWindow} guard={leaveGuard}
+          onMove={(s) => moveLead(selected.id, s)} onSave={updateLead} onChangeTasks={changeTasks}
+          onRequestDelete={() => setPrompt({ kind: "delete", id: selected.id })} onOpenJourney={() => setView("journey")}
+          session={session} myName={myName} owners={owners} work={work} flash={flash} />
       )}
-      {adding && <AddLead onClose={() => setAdding(false)} onSave={addLead} leads={leads} session={session} owners={owners} />}
+      {ready && route.add && canEdit && (
+        <AddLead onClose={closeWindow} guard={leaveGuard} onSave={addLead} leads={shown} session={session} owners={owners} myName={myName}
+          onOpenLead={(l) => { leaveGuard.current = null; goTo({ lead: l.id }, { replace: true }); }} />
+      )}
 
-      {journeyPrompt && (
-        <div style={styles.confirmOverlay} onClick={() => setJourneyPrompt(null)}>
-          <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.confirmIcon}><Target size={26} color={KAPPA.teal} /></div>
-            <h3 style={styles.confirmTitle}>הליד חוזר למסלול ליווי משקיעים</h3>
-            <p style={styles.confirmText}>
-              הליד כבר התחיל מסע ליווי בעבר (עצר בשלב {journeyPrompt.resumeStage} מתוך {JOURNEY.length}).
-              להמשיך מהנקודה האחרונה, או להתחיל את המסע מחדש?
-            </p>
-            <div style={styles.confirmBtns}>
-              <button
-                style={styles.confirmPrimary}
-                onClick={() => { commitMove(journeyPrompt.id, "interested", { resumeStage: journeyPrompt.resumeStage }); setJourneyPrompt(null); }}>
-                המשך משלב {journeyPrompt.resumeStage}
-              </button>
-              <button
-                style={styles.confirmSecondary}
-                onClick={() => { commitMove(journeyPrompt.id, "interested", { journeyStage: 0, journeyDone: 0 }); setJourneyPrompt(null); }}>
-                התחל מחדש
-              </button>
-            </div>
-            <button style={styles.confirmCancel} onClick={() => setJourneyPrompt(null)}>ביטול</button>
-          </div>
-        </div>
+      {promptLead && prompt.kind === "journey" && (
+        <JourneyPrompt lead={promptLead} onCancel={() => setPrompt(null)}
+          onConfirm={(fields, journey) => {
+            setPrompt(null);
+            commitMove(promptLead.id, "interested", { fields, journey, message: journey
+              ? `נשלח מייל ל${dash(promptLead.name)}, והליווי ${journey.resume ? "ממשיך" : "התחיל"}` : `הליד עבר ל"${stageOf("interested").label}". לא נשלח מייל` });
+          }} />
       )}
-      {followPrompt && (
-        <FollowUpPrompt
-          lead={leads.find((l) => l.id === followPrompt.id)}
-          initial={followPrompt.date}
-          onCancel={() => setFollowPrompt(null)}
-          onConfirm={confirmFollowUp}
-        />
+      {promptLead && prompt.kind === "send" && (
+        <JourneySendPrompt lead={promptLead} n={prompt.n} onCancel={() => setPrompt(null)} onConfirm={() => sendJourneyStep(promptLead, prompt.n)} />
       )}
-      {confirmDelete && (
-        <DeleteConfirm lead={confirmDelete} onCancel={() => setConfirmDelete(null)} onConfirm={deleteLead} />
+      {promptLead && prompt.kind === "follow" && (
+        <FollowUpPrompt lead={promptLead} onCancel={() => setPrompt(null)} onConfirm={(date) => moveToFollowUp(promptLead.id, date)} />
       )}
-      {binOpen && (
-        <DeletedBin onClose={() => setBinOpen(false)} onRestore={restoreLead} />
+      {promptLead && prompt.kind === "lost" && (
+        <LostPrompt lead={promptLead} onCancel={() => setPrompt(null)}
+          onConfirm={(reason) => { setPrompt(null); commitMove(promptLead.id, "lost", { fields: { lost_reason: reason } }); }} />
       )}
+      {promptLead && prompt.kind === "summary" && (
+        <CallSummary lead={promptLead} onCancel={() => setPrompt(null)} onSave={(v) => saveCallSummary(promptLead.id, v)} />
+      )}
+      {promptLead && prompt.kind === "delete" && (
+        <DeleteConfirm lead={promptLead} onCancel={() => setPrompt(null)} onConfirm={deleteLead} />
+      )}
+      {binOpen && <DeletedBin onClose={() => setBinOpen(false)} onRestore={restoreLead} />}
       {toast && (
-        <div style={{ ...styles.toast, background: toast.kind === "err" ? "#EF4444" : KAPPA.ink }}>
-          {toast.kind === "err" ? <AlertCircle size={16} /> : <CheckCircle2 size={16} />} {toast.msg}
+        <div role="status" style={{ ...styles.toast, ...(isMobile ? styles.toastMobile : {}), background: toast.kind === "err" ? "#B91C1C" : KAPPA.ink }}>
+          {toast.kind === "err" ? <AlertCircle size={17} style={{ flexShrink: 0 }} /> : <CheckCircle2 size={17} style={{ flexShrink: 0 }} />}
+          <span>{toast.msg}</span>
           {toast.action && (
-            <button style={styles.toastAction} onClick={() => { toast.action.run(); setToast(null); }}>{toast.action.label}</button>
+            <button style={styles.toastAction} onClick={() => { const run = toast.action.run; setToast(null); run(); }}>{toast.action.label}</button>
           )}
         </div>
       )}
@@ -1650,46 +1796,374 @@ export default function App() {
   );
 }
 
+// ============ Search and filters ============
+// One search for every screen: name, phone, email, referrer, second contact and
+// the notes themselves. Digits are compared without dashes or country code.
+function searchLeads(leads, query) {
+  const q = normText(query);
+  if (!q) return leads;
+  const digits = normPhone(query);
+  return leads.filter((l) => {
+    if ([l.name, l.email, l.referrer, l.phone, l.contact2_name, l.contact2_phone, l.summary].some((v) => normText(v).includes(q))) return true;
+    return digits.length >= 3 && (normPhone(l.phone).includes(digits) || normPhone(l.contact2_phone).includes(digits));
+  });
+}
+const isoDay = (s) => (DATE_COMPLETE.test(String(s || "")) ? parseDMY(isoToDMY(s)) : null);
+function filterLeads(leads, f) {
+  const between = (value, from, to) => {
+    if (!from && !to) return true;
+    const d = parseDMY(value);
+    return !!d && !(from && d < from) && !(to && d > to);
+  };
+  const cf = isoDay(f.createdFrom), ct = isoDay(f.createdTo), df = isoDay(f.dateFrom), dt = isoDay(f.dateTo);
+  return leads.filter((l) => (!f.stages.length || f.stages.includes(l.stage))
+    && (!f.campaigns.length || f.campaigns.includes(campaignKey(l)))
+    && (!f.stuck || isStuck(l))
+    && between(l.created_at, cf, ct) && between(l[f.dateField], df, dt));
+}
+// The line of a note that holds what was searched for, so the result says why
+// it's there. Empty when the match is in the name, phone and the like.
+function noteHit(lead, query) {
+  const q = normText(query);
+  if (!q || [lead.name, lead.email, lead.referrer, lead.phone, lead.contact2_name].some((v) => normText(v).includes(q))) return "";
+  const line = String(lead.summary || "").split("\n").reverse().find((x) => normText(x).includes(q));
+  return line ? line.replace(NOTE_STAMP, "").trim() : "";
+}
+function SearchBox({ query, onQuery, results, onOpen, isMobile }) {
+  const [open, setOpen] = useState(false);
+  const wrap = useRef(null), input = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const away = (e) => { if (wrap.current && !wrap.current.contains(e.target)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  const list = results && query.trim() ? results.slice(0, 8) : null;
+  const pick = (l) => { setOpen(false); onQuery(""); onOpen(l); };
+  return (
+    <div style={styles.searchWrap} ref={wrap}>
+      <Search size={18} color={KAPPA.sub} style={{ flexShrink: 0 }} />
+      <input ref={input} style={styles.search} type="search" enterKeyHint="search" aria-label="חיפוש ליד" placeholder={isMobile ? "חיפוש ליד" : "חיפוש ליד: שם, טלפון, מייל, מפנה או הערה"} value={query}
+        onFocus={() => setOpen(true)}
+        onChange={(e) => { onQuery(e.target.value); setOpen(true); }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && query) { e.stopPropagation(); onQuery(""); }
+          if (e.key === "Enter" && list && list.length) { e.preventDefault(); pick(list[0]); }
+        }} />
+      {query && (
+        <button className="search-clear" style={styles.searchClear} onClick={() => { onQuery(""); if (input.current) input.current.focus(); }} title="נקה חיפוש" aria-label="נקה חיפוש">
+          <X size={15} />
+        </button>
+      )}
+      {open && list && (
+        <div style={styles.searchPanel} role="listbox" aria-label="לידים מתאימים">
+          {!list.length && <div style={styles.searchEmpty}>אין ליד שמתאים ל"{query.trim()}"</div>}
+          {list.map((l) => {
+            const st = stageOf(l.stage), hit = noteHit(l, query);
+            return (
+              <button key={l.id} role="option" aria-selected="false" className="row-btn" style={styles.searchRow} onClick={() => pick(l)}>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={styles.searchName}>{l.name}</span>
+                  <span style={styles.searchMeta}>{hit ? `בהערות: ${hit}` : l.phone ? <bdi dir="ltr">{fmtPhone(l.phone)}</bdi> : (l.email || l.campaign || "")}</span>
+                </span>
+                <StageChip stage={st} />
+              </button>
+            );
+          })}
+          {results.length > list.length && <div style={styles.searchEmpty}>ועוד {results.length - list.length}. כדאי לדייק את החיפוש</div>}
+        </div>
+      )}
+    </div>
+  );
+}
+const StageChip = ({ stage }) => <span style={{ ...styles.stageChip, background: stage.soft, color: stage.text || stage.color }}>{stage.label}</span>;
+// "לדניאל" but "ל-David": a Hebrew name takes the preposition directly.
+const dash = (name) => { const n = String(name || "").trim(); return !n ? "ליד" : /^[א-ת]/.test(n) ? n : `-${n}`; };
+
+// ============ Windows ============
+// The frame of every small window: title, close button, Esc, and a body that
+// scrolls when the screen is short.
+function Dialog({ title, sub, onClose, children, busy, width }) {
+  const box = useRef(null);
+  const close = useRef(onClose);
+  close.current = busy ? () => {} : onClose;
+  useEffect(() => {
+    // Before anyone else: Esc closes the top window only, not the card under it.
+    const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close.current(); } };
+    window.addEventListener("keydown", onKey, true);
+    const had = document.activeElement;
+    if (box.current && !box.current.contains(document.activeElement)) box.current.focus();
+    return () => { window.removeEventListener("keydown", onKey, true); if (had && had.focus) try { had.focus({ preventScroll: true }); } catch { /* gone */ } };
+  }, []);
+  return (
+    <div style={styles.dialogBack} onClick={() => close.current()}>
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} style={{ ...styles.dialogBox, ...(width ? { maxWidth: width } : {}) }} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.dialogHead}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h3 style={styles.dialogTitle}>{title}</h3>
+            {sub && <div style={styles.dialogSub}>{sub}</div>}
+          </div>
+          <button type="button" style={styles.dialogX} onClick={() => close.current()} aria-label="סגור"><X size={20} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+const MainBtn = ({ children, disabled, ...rest }) => (
+  <button type="button" {...rest} disabled={disabled} style={{ ...styles.mainBtn, ...(disabled ? styles.mainBtnOff : {}), ...(rest.style || {}) }}>{children}</button>
+);
+const SideBtn = ({ children, ...rest }) => <button type="button" {...rest} style={{ ...styles.sideBtn, ...(rest.style || {}) }}>{children}</button>;
+
+const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+// Before an investor gets the first email: what it will say, what is missing,
+// and the choice between sending it and only moving the lead.
+function JourneyPrompt({ lead, onCancel, onConfirm }) {
+  const j = journeyState(lead);
+  const already = lead.stage === "interested";
+  const paused = j.state === "ours" || j.state === "theirs";
+  const [email, setEmail] = useState("");
+  const [total, setTotal] = useState("");
+  const [track, setTrack] = useState("");
+  const [compound, setCompound] = useState(false);
+  const mix = parseInvestments(lead).filter((r) => r.track && Number(r.amount) > 0);
+  const emailSaved = EMAIL_OK.test(String(lead.email || "").trim());
+  const sum = Number(lead.amount) || investmentsTotal(mix);
+  const typedSum = parseMoneyInput(total);
+  const mixReady = mix.length > 0 || (!!track && (sum > 0 || typedSum > 0));
+  const emailReady = emailSaved || EMAIL_OK.test(email.trim());
+  const complete = mixReady && emailReady;
+  const fields = () => {
+    const out = {};
+    if (!emailSaved && EMAIL_OK.test(email.trim())) out.email = email.trim();
+    if (!mix.length && track && (sum > 0 || typedSum > 0)) {
+      const amount = typedSum > 0 ? typedSum : sum;
+      Object.assign(out, allocationPayload(allocationFromRows([{ track, amount, compound }], amount)));
+    } else if (!mix.length && typedSum > 0) out.amount = typedSum;
+    return out;
+  };
+  const go = (journey) => onConfirm(fields(), journey);
+  const row = (ok, label, value, bad) => (
+    <div style={styles.checkRow}>
+      <span style={{ ...styles.checkDot, ...(ok ? {} : styles.checkDotBad) }}>{ok ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}</span>
+      <span style={styles.checkLabel}>{label}</span>
+      <span style={{ ...styles.checkValue, ...(ok ? {} : { color: "#B42318" }) }}>{ok ? value : bad}</span>
+    </div>
+  );
+  return (
+    <Dialog title={paused ? "המשך ליווי" : "התחלת ליווי"} sub={paused ? `${lead.name} · הליווי נעצר בשלב ${j.sent} מתוך ${JOURNEY_LAST}` : `${lead.name} · זה מה שהמשקיע יקבל`} onClose={onCancel}>
+      {row(sum > 0 || typedSum > 0, "סכום", fmtMoney(sum || typedSum), "חסר")}
+      {!sum && <input style={{ ...styles.input, marginBottom: 10 }} dir="ltr" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value)} placeholder="$100,000" aria-label="סכום ההשקעה" />}
+      {row(mix.length > 0 || !!track, "מסלול", mix.length ? mix.map((r) => <div key={r.track}><bdi>{r.track}</bdi>{mix.length > 1 ? ` · ${fmtMoney(r.amount)}` : ""}{r.compound ? ", ריבית דריבית" : ""}</div>) : `${track}${compound ? ", ריבית דריבית" : ""}`, "עוד לא נבחר")}
+      {!mix.length && (
+        <div style={{ marginBottom: 10 }}>
+          <select style={styles.input} value={track} onChange={(e) => { setTrack(e.target.value); setCompound(false); }} aria-label="מסלול ההשקעה">
+            <option value="">בחירת מסלול</option>
+            {TRACKS.map((t) => <option key={t} value={t}>{t}</option>)}
+          </select>
+          {isCompoundEligible(track) && (
+            <label style={{ ...styles.invCompound, marginTop: 10 }}><input type="checkbox" checked={compound} onChange={(e) => setCompound(e.target.checked)} /><span>ריבית דריבית</span></label>
+          )}
+          <div style={styles.dialogNote}>כמה מסלולים? אפשר לחלק ביניהם בכרטיס הליד, בתמהיל ההשקעה.</div>
+        </div>
+      )}
+      {row(emailReady, "מייל", <bdi dir="ltr">{emailSaved ? lead.email : email.trim()}</bdi>, "חסר. בלעדיו לא יישלח דבר")}
+      {!emailSaved && <input style={{ ...styles.input, ...(emailReady ? {} : { borderColor: "#B42318" }) }} dir={email ? "ltr" : "rtl"} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="כתובת המייל של המשקיע" aria-label="כתובת המייל של המשקיע" />}
+      <div style={styles.dialogBtns}>
+        {paused ? (
+          <>
+            <MainBtn disabled={!complete} onClick={() => go({ resume: j.sent })}>להמשיך משלב {j.sent} ולשלוח שוב את המייל</MainBtn>
+            <SideBtn disabled={!complete} style={complete ? {} : { opacity: 0.5 }} onClick={() => complete && go({ start: true })}>להתחיל מחדש מהמייל הראשון</SideBtn>
+          </>
+        ) : (
+          <MainBtn disabled={!complete} onClick={() => go({ start: true })}>{already ? "שלח מייל והתחל ליווי" : "העבר שלב ושלח מייל"}</MainBtn>
+        )}
+        {!already && <SideBtn onClick={() => go(null)}>העבר שלב בלי לשלוח</SideBtn>}
+      </div>
+      <div style={{ ...styles.dialogNote, textAlign: "center" }}>
+        {complete ? "המייל יוצא מעופר, וגם התשובות של המשקיע מגיעות אליו" : "כפתור השליחה נפתח כשכל הפרטים מלאים"}
+      </div>
+    </Dialog>
+  );
+}
+
+// Before the next journey email leaves: that Kappa's part is really done.
+function JourneySendPrompt({ lead, n, onCancel, onConfirm }) {
+  const step = JOURNEY_SEND[n] || {};
+  const j = journeyState(lead);
+  const early = j.state === "theirs";
+  return (
+    <Dialog title={step.ask || "לשלוח את המייל הבא?"} sub={`${lead.name}${Number(lead.amount) ? ` · ${fmtMoney(lead.amount)}` : ""}`} onClose={onCancel}>
+      <p style={styles.dialogText}>ברגע שתאשר, יישלח למשקיע מייל שמספר ש{step.tells}.</p>
+      {early && (
+        <div style={{ ...styles.dupBox, marginBottom: 4 }}>
+          <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+          <div>המשקיע עוד לא אישר את שלב {j.sent}, "{JOURNEY[j.sent - 1]}". אפשר להתקדם גם בלי האישור שלו, אם זה כבר נעשה.</div>
+        </div>
+      )}
+      <div style={styles.dialogBtns}>
+        <MainBtn onClick={onConfirm}>{step.button}, לשלוח מייל</MainBtn>
+        <SideBtn onClick={onCancel}>עוד לא</SideBtn>
+      </div>
+    </Dialog>
+  );
+}
+
+// Why it didn't work out, asked at the moment it happens. One tap is enough.
+function LostPrompt({ lead, onCancel, onConfirm }) {
+  return (
+    <Dialog title={`למה ${lead.name} לא ממשיך?`} sub={`הליד יעבור ל"${stageOf("lost").label}"`} onClose={onCancel}>
+      <ReasonPicker value="" onPick={onConfirm} />
+      <div style={{ ...styles.dialogNote, textAlign: "center" }}>לחיצה על סיבה מעבירה את הליד. אפשר לשנות אותה אחר כך בכרטיס</div>
+    </Dialog>
+  );
+}
+function ReasonPicker({ value, onPick }) {
+  return (
+    <div style={styles.reasonGrid}>
+      {LOST_REASONS.map((r) => (
+        <button key={r} type="button" aria-pressed={value === r} onClick={() => onPick(r)} style={{ ...styles.reasonPick, ...(value === r ? styles.pillOn : {}) }}>{r}</button>
+      ))}
+    </div>
+  );
+}
+
+// Asked when a lead moves into "מתלבט": when to come back to them.
+const FOLLOW_UP_PICKS = [
+  { label: "בעוד שבוע", days: 7 },
+  { label: "בעוד שבועיים", days: 14 },
+  { label: "בעוד חודש", months: 1 },
+  { label: "בעוד 3 חודשים", months: 3 },
+  { label: "בעוד שנה", months: 12 },
+];
+function followUpDate(pick) {
+  const d = startOfToday();
+  if (pick.days) d.setDate(d.getDate() + pick.days);
+  if (pick.months) d.setMonth(d.getMonth() + pick.months);
+  return fmtDMY(d);
+}
+// A row of ready dates plus a free one. The chosen free date shows as a pill too.
+function DatePicks({ picks, value, onPick, allowNone }) {
+  const [typing, setTyping] = useState(false);
+  const known = picks.some((p) => followUpDate(p) === value);
+  const d = parseDMY(value);
+  return (
+    <>
+      <div style={styles.pillRow}>
+        {picks.map((p) => {
+          const v = followUpDate(p), on = v === value;
+          return <button key={p.label} type="button" aria-pressed={on} onClick={() => { setTyping(false); onPick(v); }} style={{ ...styles.pill, ...(on ? styles.pillOn : {}) }}>{p.label}</button>;
+        })}
+        {!known && d && <button type="button" aria-pressed="true" onClick={() => setTyping(true)} style={{ ...styles.pill, ...styles.pillOn }}>{fmtDay(d)}</button>}
+        <button type="button" onClick={() => setTyping(true)} style={styles.pill}>תאריך אחר</button>
+        {allowNone && <button type="button" aria-pressed={value === NO_CALL} onClick={() => { setTyping(false); onPick(NO_CALL); }} style={{ ...styles.pill, ...(value === NO_CALL ? styles.pillOn : {}) }}>בלי שיחה נוספת</button>}
+      </div>
+      {typing && (
+        <input type="date" dir="ltr" autoFocus style={{ ...styles.input, minHeight: 46, marginTop: 10 }} min={dmyToISO(todayStr())}
+          defaultValue={dmyToISO(value)} aria-label="תאריך אחר"
+          onChange={(e) => { const iso = e.target.value; if (DATE_COMPLETE.test(iso) && isoDay(iso) >= startOfToday()) onPick(isoToDMY(iso)); }} />
+      )}
+    </>
+  );
+}
+const NO_CALL = "none";
+function FollowUpPrompt({ lead, onCancel, onConfirm }) {
+  const cur = parseDMY(lead.next_call);
+  const [date, setDate] = useState(cur && cur >= startOfToday() ? fmtDMY(cur) : "");
+  const d = parseDMY(date);
+  return (
+    <Dialog title={`מתי לחזור ל${dash(lead.name)}?`} sub={`כל ליד ב"${stageOf("future").label}" צריך מועד לשיחה הבאה`} onClose={onCancel}>
+      <DatePicks picks={FOLLOW_UP_PICKS} value={date} onPick={setDate} />
+      <div style={styles.dialogBtns}>
+        <MainBtn disabled={!d} onClick={() => onConfirm(date)}>{d ? `העבר, ולחזור ב${fmtDay(d)}` : "בחר מועד"}</MainBtn>
+      </div>
+    </Dialog>
+  );
+}
+
+// After a call: whether there was an answer, what was said, when to talk again
+// and where the lead stands. One window, one save.
+const CALL_PICKS = [{ label: "מחר", days: 1 }, { label: "בעוד שבוע", days: 7 }, { label: "בעוד חודש", months: 1 }];
+function CallSummary({ lead, onCancel, onSave }) {
+  const cur = parseDMY(lead.next_call);
+  const ahead = cur && cur > startOfToday() ? fmtDMY(cur) : "";
+  const [answered, setAnswered] = useState(true);
+  const [note, setNote] = useState("");
+  const [next, setNext] = useState(ahead);
+  const [stage, setStage] = useState(lead.stage);
+  const [reason, setReason] = useState(lead.lost_reason || "");
+  const [leaving, setLeaving] = useState(false);
+  const leavesPlay = stage === "lost" || stage === "closed";
+  const missing = stage === "lost" && !reason ? "בחר סיבה"
+    : !leavesPlay && !next ? "בחר מתי מדברים שוב"
+    : stage === "future" && next === NO_CALL ? `ב"${stageOf("future").label}" צריך מועד לשיחה הבאה` : "";
+  const setMode = (yes) => {
+    setAnswered(yes);
+    if (!yes && !next) setNext(followUpDate(CALL_PICKS[0]));
+  };
+  const close = () => { if (note.trim() && !leaving) setLeaving(true); else onCancel(); };
+  return (
+    <Dialog title="סיכום שיחה" sub={<>{lead.name}{lead.phone ? <> · <bdi dir="ltr">{fmtPhone(lead.phone)}</bdi></> : null}</>} onClose={close}>
+      <div style={styles.segRow} role="radiogroup" aria-label="האם היה מענה">
+        {[[true, "היה מענה"], [false, "אין מענה"]].map(([v, label]) => (
+          <button key={label} type="button" role="radio" aria-checked={answered === v} onClick={() => setMode(v)} style={{ ...styles.segBtn, ...(answered === v ? styles.segBtnOn : {}) }}>{label}</button>
+        ))}
+      </div>
+      <label style={styles.dialogLabel} htmlFor="call-note">{answered ? "מה נאמר" : "הערה, אם צריך"}</label>
+      <textarea id="call-note" autoFocus style={{ ...styles.input, minHeight: answered ? 84 : 54, resize: "vertical", lineHeight: 1.5 }} value={note} onChange={(e) => setNote(e.target.value)} />
+      {!leavesPlay && (
+        <>
+          <div style={styles.dialogLabel}>{answered ? "מתי מדברים שוב" : "מתי מנסים שוב"}</div>
+          <DatePicks picks={CALL_PICKS} value={next} onPick={setNext} allowNone={answered} />
+        </>
+      )}
+      <label style={styles.dialogLabel} htmlFor="call-stage">שלב</label>
+      <select id="call-stage" style={{ ...styles.input, fontWeight: 600 }} value={stage} onChange={(e) => setStage(e.target.value)}>
+        {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+      </select>
+      {stage === "interested" && lead.stage !== "interested" && <div style={styles.dialogNote}>אחרי השמירה ייפתח חלון התחלת הליווי. שום מייל לא יוצא לפני שתאשר.</div>}
+      {stage === "lost" && <><div style={styles.dialogLabel}>למה לא ממשיך</div><ReasonPicker value={reason} onPick={setReason} /></>}
+      <div style={styles.dialogBtns}>
+        <MainBtn disabled={!!missing} onClick={() => onSave({ answered, note, next: leavesPlay || next === NO_CALL ? "" : next, stage, reason })}>{missing || "שמור"}</MainBtn>
+      </div>
+      {leaving
+        ? <div style={styles.leaveRow}><span>מה שכתבת עוד לא נשמר.</span><button type="button" style={styles.linkDanger} onClick={onCancel}>לצאת בלי לשמור</button></div>
+        : <div style={{ ...styles.dialogNote, textAlign: "center" }}>{answered ? "ההערה, הקשר האחרון, השיחה הבאה והשלב נשמרים יחד" : "נרשם שלא היה מענה, והשיחה עוברת למועד החדש"}</div>}
+    </Dialog>
+  );
+}
+
+// The question any window with typing in it asks before it closes.
+function LeavePrompt({ what, onStay, onLeave }) {
+  return (
+    <Dialog title="לצאת בלי לשמור?" onClose={onStay}>
+      <p style={styles.dialogText}>{what}</p>
+      <div style={styles.dialogBtns}>
+        <MainBtn onClick={onStay}>להמשיך לערוך</MainBtn>
+        <SideBtn style={{ color: "#B42318", borderColor: "#F3C6C1" }} onClick={onLeave}>לצאת בלי לשמור</SideBtn>
+      </div>
+    </Dialog>
+  );
+}
+
 // ============ States ============
-// Deleting a lead is irreversible from inside the CRM (the record survives only
-// in the "Deleted" tab of the sheet), so the confirmation asks for the word
-// "מחק" to be typed out rather than relying on a single click.
+// Deleting asks for the word "מחק" to be typed out rather than relying on a
+// single click. The lead moves to the recycle bin with everything it holds.
 function DeleteConfirm({ lead, onCancel, onConfirm }) {
   const [typed, setTyped] = useState("");
   const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
   const armed = typed.trim() === "מחק";
-  const go = async () => {
-    if (!armed || busy) return;
-    setBusy(true);
-    await onConfirm(lead, reason.trim());
-  };
   return (
-    <div style={styles.confirmOverlay} onClick={onCancel}>
-      <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-        <div style={{ ...styles.confirmIcon, background: "#FEE2E2" }}><Trash2 size={26} color="#EF4444" /></div>
-        <h3 style={styles.confirmTitle}>מחיקת הליד {lead.name}</h3>
-        <p style={styles.confirmText}>
-          הליד יוסר מהמערכת. הוא יתועד ביומן המחיקות בגיליון (לשונית "Deleted") עם כל הפרטים,
-          התאריך ומי מחק, כך שתמיד אפשר לאתר אותו בדיעבד.
-        </p>
-        <div style={{ width: "100%", textAlign: "right" }}>
-          <div style={styles.summaryLabel}>סיבת המחיקה (רשות)</div>
-          <input style={styles.input} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="למשל: כפילות, נוצר בטעות…" />
-          <div style={{ ...styles.summaryLabel, marginTop: 12 }}>לאישור, הקלד מחק</div>
-          <input style={styles.input} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="מחק" />
-        </div>
-        <div style={{ ...styles.confirmBtns, marginTop: 14 }}>
-          <button
-            style={{ ...styles.confirmPrimary, background: armed ? "#EF4444" : "#FCA5A5", cursor: armed ? "pointer" : "not-allowed", opacity: busy ? 0.6 : 1 }}
-            disabled={!armed || busy}
-            onClick={go}>
-            {busy ? "מוחק…" : "מחק לצמיתות"}
-          </button>
-        </div>
-        <button style={styles.confirmCancel} onClick={onCancel}>ביטול</button>
+    <Dialog title={`מחיקת ${lead.name}`} sub="הליד יעבור לסל המחזור עם כל הפרטים, ואפשר לשחזר אותו משם" onClose={onCancel}>
+      <label style={styles.dialogLabel} htmlFor="del-why">סיבת המחיקה, לא חובה</label>
+      <input id="del-why" style={styles.input} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="למשל: כפילות, נוצר בטעות" />
+      <label style={styles.dialogLabel} htmlFor="del-word">לאישור, הקלד מחק</label>
+      <input id="del-word" style={styles.input} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="מחק" autoComplete="off" />
+      <div style={styles.dialogBtns}>
+        <MainBtn disabled={!armed} style={armed ? { background: "#B91C1C" } : {}} onClick={() => onConfirm(lead, reason.trim())}>העבר לסל המחזור</MainBtn>
+        <SideBtn onClick={onCancel}>ביטול</SideBtn>
       </div>
-    </div>
+    </Dialog>
   );
 }
 
@@ -1700,13 +2174,11 @@ function DeletedBin({ onClose, onRestore }) {
   const [rows, setRows] = useState([]);
   const [state, setState] = useState("loading"); // loading | ready | error
   const [busyId, setBusyId] = useState(null);
-
+  const { rows: userRows } = useUsers();
   const load = useCallback(async () => {
     setState("loading");
     try {
-      const res = await fetch(API.deleted);
-      if (!res.ok) throw new Error();
-      const data = await res.json();
+      const data = await callServer(API.deleted);
       setRows((data.deleted || []).map((r) => ({ ...r, id: String(r.id) })));
       setState("ready");
     } catch {
@@ -1714,58 +2186,38 @@ function DeletedBin({ onClose, onRestore }) {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
-
   const restore = async (row) => {
     setBusyId(row.id);
     const ok = await onRestore(row);
     setBusyId(null);
     if (ok) setRows((rs) => rs.filter((r) => r.id !== row.id));
   };
-
   return (
-    <div style={styles.confirmOverlay} onClick={onClose}>
-      <div style={styles.binBox} onClick={(e) => e.stopPropagation()}>
-        <div style={styles.binHead}>
-          <button style={styles.iconBtn} onClick={onClose}><X size={20} /></button>
-          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: KAPPA.ink }}>סל המחיקות</h3>
+    <Dialog title="סל המחזור" sub="לידים שנמחקו. שחזור מחזיר אותם עם כל הפרטים" onClose={onClose} width={560}>
+      {state === "loading" && <div style={styles.centerState}><RefreshCw size={26} color={KAPPA.teal} className="spin" /></div>}
+      {state === "error" && (
+        <div style={styles.centerState}>
+          <AlertCircle size={32} color="#B91C1C" />
+          <p style={styles.stateText}>לא הצלחנו לטעון את סל המחזור.</p>
+          <button style={styles.retryBtn} onClick={load}>נסה שוב</button>
         </div>
-        <div style={styles.binBody}>
-          {state === "loading" && (
-            <div style={styles.centerState}><RefreshCw size={26} color={KAPPA.teal} className="spin" /><p style={styles.stateText}>טוען…</p></div>
-          )}
-          {state === "error" && (
-            <div style={styles.centerState}>
-              <AlertCircle size={32} color="#EF4444" />
-              <p style={styles.stateText}>לא הצלחנו לטעון את סל המחיקות.</p>
-              <button style={styles.retryBtn} onClick={load}>נסה שוב</button>
-            </div>
-          )}
-          {state === "ready" && rows.length === 0 && (
-            <div style={styles.centerState}>
-              <Archive size={32} color="#94A3B8" />
-              <p style={styles.stateText}>אין לידים מחוקים.</p>
-            </div>
-          )}
-          {state === "ready" && rows.map((r) => (
-            <div key={r.id} style={styles.binRow}>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div style={styles.binName}>{r.name || "ללא שם"}</div>
-                <div style={styles.binMeta}>
-                  נמחק {r.deleted_at || "—"}{r.deleted_by ? ` · ${r.deleted_by}` : ""}
-                </div>
-                {r.delete_reason && <div style={styles.binReason}>סיבה: {r.delete_reason}</div>}
-              </div>
-              <button
-                style={{ ...styles.restoreBtn, opacity: busyId === r.id ? 0.5 : 1 }}
-                disabled={busyId === r.id}
-                onClick={() => restore(r)}>
-                <RotateCcw size={14} /> {busyId === r.id ? "משחזר…" : "שחזר"}
-              </button>
-            </div>
-          ))}
+      )}
+      {state === "ready" && rows.length === 0 && (
+        <div style={styles.centerState}><Archive size={32} color="#94A3B8" /><p style={styles.stateText}>הסל ריק.</p></div>
+      )}
+      {state === "ready" && rows.map((r) => (
+        <div key={`${r.id}-${r.deleted_at}`} style={styles.binRow}>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={styles.binName}>{r.name || "ללא שם"}</div>
+            <div style={styles.binMeta}>נמחק {String(r.deleted_at || "").split(" ")[0] || "—"}{r.deleted_by ? ` · ${ownerLabel(r.deleted_by, userRows)}` : ""}</div>
+            {r.delete_reason && <div style={styles.binReason}>סיבה: {r.delete_reason}</div>}
+          </div>
+          <button style={{ ...styles.restoreBtn, opacity: busyId === r.id ? 0.5 : 1 }} disabled={busyId === r.id} onClick={() => restore(r)}>
+            <RotateCcw size={15} /> {busyId === r.id ? "משחזר…" : "שחזר"}
+          </button>
         </div>
-      </div>
-    </div>
+      ))}
+    </Dialog>
   );
 }
 
@@ -1773,16 +2225,39 @@ function Loading() {
   return (
     <div style={styles.centerState}>
       <RefreshCw size={30} color={KAPPA.teal} className="spin" />
-      <p style={styles.stateText}>טוען לידים…</p>
+      <p style={styles.stateText}>טוען…</p>
     </div>
   );
 }
 function ErrorState({ onRetry }) {
   return (
     <div style={styles.centerState}>
-      <AlertCircle size={38} color="#EF4444" />
+      <AlertCircle size={38} color="#B91C1C" />
       <p style={styles.stateText}>לא הצלחנו לטעון את הלידים.</p>
       <button style={styles.retryBtn} onClick={onRetry}>נסה שוב</button>
+    </div>
+  );
+}
+// Signed in with Google, but the server didn't confirm that this person may
+// use the CRM. Nothing of the data is on screen.
+function NoAccess({ kind, email, onRetry, onSignOut }) {
+  const denied = kind === "denied";
+  return (
+    <div dir="rtl" style={styles.loginWrap}>
+      <style>{css}</style>
+      <div style={styles.loginCard}>
+        <div style={styles.loginLogoWrap}><img src="/Logo.jpg" alt="Kappa Real Estate Investments" style={styles.loginLogoImg} /></div>
+        <h2 style={styles.loginTitle}>{denied ? "אין לחשבון הזה גישה" : "לא הצלחנו לבדוק את ההרשאה"}</h2>
+        <p style={styles.loginSub}>
+          {denied
+            ? <><bdi dir="ltr">{email}</bdi> לא ברשימת המשתמשים הפעילים. מנהל המערכת יכול להוסיף או להפעיל אותו במסך המשתמשים.</>
+            : "השרת לא ענה. בלי האישור שלו לא נטענים נתונים. בדרך כלל זה מסתדר בניסיון נוסף."}
+        </p>
+        <div style={{ ...styles.dialogBtns, width: "100%" }}>
+          {!denied && <MainBtn onClick={onRetry}>נסה שוב</MainBtn>}
+          <SideBtn onClick={onSignOut}>{denied ? "כניסה עם חשבון אחר" : "התנתקות"}</SideBtn>
+        </div>
+      </div>
     </div>
   );
 }
@@ -1885,7 +2360,7 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
           <button
             style={{ ...styles.campToggleBtn, opacity: busy === campaign.campaign_id ? 0.5 : 1,
               background: campaign.active ? "#F1F5F9" : KAPPA.tealSoft,
-              color: campaign.active ? "#64748B" : KAPPA.tealDark,
+              color: campaign.active ? KAPPA.sub : KAPPA.tealDark,
               borderColor: campaign.active ? "#E2E8F0" : `${KAPPA.teal}55` }}
             disabled={busy === campaign.campaign_id}
             onClick={() => onToggle(campaign)}>
@@ -1957,7 +2432,7 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
           </div>
         )}
         {costState === "ready" && sorted.length === 0 && (
-          <div style={{ padding: "16px 26px", color: "#64748B", fontSize: 15 }}>
+          <div style={{ padding: "16px 26px", color: KAPPA.sub, fontSize: 15 }}>
             {mine.length === 0 ? "עדיין לא תועדו חיובים לקמפיין הזה." : "אין חיובים בטווח התאריכים שנבחר."}
           </div>
         )}
@@ -1987,9 +2462,9 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
                           style={{
                             ...styles.campToggleBtn,
                             opacity: deletingId === String(c.cost_id) ? 0.5 : 1,
-                            background: confirmId === String(c.cost_id) ? "#EF4444" : "#FEF2F2",
+                            background: confirmId === String(c.cost_id) ? "#B91C1C" : "#FEF2F2",
                             color: confirmId === String(c.cost_id) ? "#fff" : "#B91C1C",
-                            borderColor: confirmId === String(c.cost_id) ? "#EF4444" : "#FECACA",
+                            borderColor: confirmId === String(c.cost_id) ? "#B91C1C" : "#FECACA",
                           }}
                           disabled={deletingId === String(c.cost_id)}
                           onClick={() => removeCost(c)}
@@ -2016,6 +2491,7 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
   );
 }
 
+const sameName = (a, b) => normText(a) === normText(b);
 function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   const { rows, reload, save, state } = useCampaigns();
   const [newName, setNewName] = useState("");
@@ -2037,7 +2513,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   const addCampaign = async () => {
     const name = newName.trim();
     if (!name) return;
-    if (rows.some((r) => r.name === name)) { flash("קמפיין בשם הזה כבר קיים", "err"); return; }
+    if (rows.some((r) => sameName(r.name, name))) { flash("קמפיין בשם הזה כבר קיים", "err"); return; }
     setBusy("add");
     const ok = await save({ name, active: true });
     setBusy("");
@@ -2073,31 +2549,19 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   // omitting it creates a new charge.
   const saveCostEntry = async (payload) => {
     try {
-      const res = await fetch(API.costAdd, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...payload, created_by: session.email || "" }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
+      await askServer(API.costAdd, { ...payload, created_by: session.email || "" });
       if (!payload.silent) flash(payload.cost_id ? "החיוב עודכן" : "החיוב נשמר");
       await loadCosts();
       return true;
     } catch {
-      flash("שמירת החיוב נכשלה — בדוק תאריך וסכום", "err");
+      flash("החיוב לא נשמר. כדאי לבדוק תאריך וסכום", "err");
       return false;
     }
   };
 
   const deleteCostEntry = async (costId) => {
     try {
-      const res = await fetch(API.costDelete, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cost_id: costId }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
+      await askServer(API.costDelete, { cost_id: costId });
       flash("החיוב נמחק");
       await loadCosts();
       return true;
@@ -2108,6 +2572,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   };
 
   const renameCampaign = async (row, name) => {
+    if (rows.some((r) => r.campaign_id !== row.campaign_id && sameName(r.name, name))) { flash("קמפיין בשם הזה כבר קיים", "err"); return; }
     setBusy(row.campaign_id);
     const ok = await save({ campaign_id: row.campaign_id, name, active: row.active, created_at: row.created_at });
     if (!ok) { setBusy(""); flash("העדכון נכשל", "err"); return; }
@@ -2120,8 +2585,8 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
     }
     setBusy("");
     flash(res.failed
-      ? `השם עודכן, אבל ${res.failed} לידים לא התעדכנו — נסה שוב`
-      : `השם עודכן${res.moved ? ` · ${res.moved} לידים הועברו` : ""}`,
+      ? `השם עודכן, אבל ${countOf(res.failed, "ליד אחד לא התעדכן", "לידים לא התעדכנו")}. נסה שוב`
+      : `השם עודכן${res.moved ? `, גם אצל ${countOf(res.moved, "ליד אחד", "לידים")}` : ""}`,
       res.failed ? "err" : "ok");
   };
 
@@ -2164,11 +2629,18 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
       <p style={styles.pageSub}>הקמפיינים הפעילים כאן הם אלה שיוצעו בטופס ליד חדש</p>
 
       <div style={styles.kpiRow} className="kpi-row">
-        <Kpi icon={<Users size={20} />} tint={KAPPA.teal} label="סה״כ לידים החודש" value={leadsThisMonth} />
-        <Kpi icon={<Megaphone size={20} />} tint="#8B5CF6" label="קמפיינים פעילים" value={activeCount} />
+        <Kpi icon={<Users size={20} />} tint={KAPPA.teal} label="לידים החודש" value={leadsThisMonth} />
+        <Kpi icon={<Megaphone size={20} />} tint="#6D28D9" label="קמפיינים בטופס ליד חדש" value={activeCount} />
         <Kpi icon={<TrendingUp size={20} />} tint="#10B981" label="הקמפיין המוביל"
           value={<span style={styles.kpiValueText}>{topCampaign}</span>} />
-        <Kpi icon={<Wallet size={20} />} tint="#F59E0B" label="עלות ממוצעת לליד" value={avgCostPerLead} />
+        {hasCost(costTotals) && <Kpi icon={<Wallet size={20} />} tint="#B45309" label="עלות ממוצעת לליד" value={avgCostPerLead} />}
+      </div>
+      <div style={{ ...styles.card, padding: "16px 22px", marginBottom: 20, display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+        <div style={{ flex: 1, minWidth: 220 }}>
+          <div style={{ ...styles.cardTitle, marginBottom: 3 }}>טופס הפניה</div>
+          <div style={{ ...styles.cardHint, margin: 0 }}>מי שממלא אותו נכנס לכאן כליד, עם שם המפנה. קישור אישי למשקיע נמצא בכרטיס שלו אחרי שסגר.</div>
+        </div>
+        <ReferralLink name="" flash={flash} />
       </div>
 
       <div style={styles.card}>
@@ -2206,7 +2678,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
                   <th style={styles.th}>שם הקמפיין</th>
                   <th style={styles.thCenter}>סטטוס</th>
                   <th style={styles.thCenter}>כמות לידים</th>
-                  <th style={styles.thCenter}>עלות מתועדת</th>
+                  {hasCost(costTotals) && <th style={styles.thCenter}>עלות מתועדת</th>}
                   <th style={styles.thCenter}>פעולות</th>
                 </tr>
               </thead>
@@ -2231,9 +2703,11 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
                       </span>
                     </td>
                     <td style={styles.tdCenter}>{usage[r.name] || 0}</td>
-                    <td style={styles.tdCenter} title={fxBreakdown(costByCampaign[r.name] || {})}>
-                      {hasCost(costByCampaign[r.name] || {}) ? fxMoney(totalIn(costByCampaign[r.name], fx), fx) : "—"}
-                    </td>
+                    {hasCost(costTotals) && (
+                      <td style={styles.tdCenter} title={fxBreakdown(costByCampaign[r.name] || {})}>
+                        {hasCost(costByCampaign[r.name] || {}) ? fxMoney(totalIn(costByCampaign[r.name], fx), fx) : "—"}
+                      </td>
+                    )}
                     <td style={styles.tdCenter}>
                       <div style={styles.campActions}>
                       <button style={styles.campCostBtn}
@@ -2244,7 +2718,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
                       <button
                         style={{ ...styles.campToggleBtn, opacity: busy === r.campaign_id ? 0.5 : 1,
                           background: r.active ? "#F1F5F9" : KAPPA.tealSoft,
-                          color: r.active ? "#64748B" : KAPPA.tealDark,
+                          color: r.active ? KAPPA.sub : KAPPA.tealDark,
                           borderColor: r.active ? "#E2E8F0" : `${KAPPA.teal}55` }}
                         disabled={busy === r.campaign_id}
                         onClick={() => toggleActive(r)}>
@@ -2259,17 +2733,16 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
           </div>
         )}
         {state === "ready" && rows.length === 0 && (
-          <div style={{ padding: "16px 4px", color: "#64748B", fontSize: 14 }}>עדיין אין קמפיינים. הוסף אחד למעלה.</div>
+          <div style={{ padding: "16px 4px", color: KAPPA.sub, fontSize: 14 }}>עדיין אין קמפיינים. הוסף אחד למעלה.</div>
         )}
         <p style={styles.costHint}>
-          תיעוד עלויות: לחצו על <strong>הוסף עלות</strong> בשורת הקמפיין (או על שם הקמפיין) —
-          הכרטיס שנפתח כולל את טופס החיוב, היסטוריית החיובים וסך ההשקעה. השבתה מסתירה את
-          הקמפיין מטופס ליד חדש, אבל משאירה אותו על לידים קיימים ובסטטיסטיקות, כך
-          שהיסטוריה לא הולכת לאיבוד.
+          "הוסף עלות" פותח את כרטיס הקמפיין, עם טופס החיוב והיסטוריית החיובים. אחרי החיוב הראשון
+          יופיעו כאן גם עלות לקמפיין ועלות לליד. השבתה מסתירה קמפיין מטופס ליד חדש, אבל משאירה
+          אותו על לידים קיימים ובנתונים.
         </p>
       </div>
 
-      <div style={{ ...styles.card, marginTop: 24 }}>
+      {hasCost(costTotals) && <div style={{ ...styles.card, marginTop: 24 }}>
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>הגדרות מטבע</h3></div>
         <div style={styles.fxRow}>
           <Field label="שער המרה — 1 דולר בשקלים">
@@ -2288,7 +2761,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
           חיובים נשמרים במטבע שבו הוזנו. השער כאן משמש רק לתצוגה: כל הסכומים המצרפיים
           מוצגים במטבע אחד כדי שאפשר יהיה להשוות ביניהם, והפירוט המקורי מופיע בהצבעה עם העכבר.
         </p>
-      </div>
+      </div>}
     </div>
   );
 }
@@ -2307,15 +2780,12 @@ function NotificationsScreen({ session, flash }) {
   const [busy, setBusy] = useState("");
   const [tab, setTab] = useState("mine");
   const email = ((session && session.email) || "").toLowerCase();
-  // With no roster yet everyone counts as an admin (see usersValue), so the
-  // role used for defaults follows the same rule.
   const meUser = { email, role: isAdmin ? "admin" : ((me && me.role) || "sales") };
 
   const load = useCallback(async () => {
     setState("loading");
     setRulesState("loading");
-    const getJson = (url) => fetch(url).then((res) => { if (!res.ok) throw new Error(); return res.json(); });
-    const [p, r] = await Promise.allSettled([getJson(API.notifPrefs), getJson(API.notifRules)]);
+    const [p, r] = await Promise.allSettled([callServer(API.notifPrefs), callServer(API.notifRules)]);
     if (p.status === "fulfilled") {
       const map = {};
       ((p.value && p.value.prefs) || []).forEach((row) => {
@@ -2348,13 +2818,7 @@ function NotificationsScreen({ session, flash }) {
     setBusy(k);
     setPrefs((p) => ({ ...p, [k]: next }));
     try {
-      const res = await fetch(API.notifPrefSave, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, notif_id: n.id, enabled: next }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
+      await askServer(API.notifPrefSave, { email, notif_id: n.id, enabled: next });
     } catch {
       setPrefs((p) => ({ ...p, [k]: !next }));
       flash("שמירת ההעדפה נכשלה", "err");
@@ -2372,13 +2836,7 @@ function NotificationsScreen({ session, flash }) {
     setBusy(k);
     setRules((r) => ({ ...r, [k]: mode }));
     try {
-      const res = await fetch(API.notifRuleSave, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: user.email, notif_id: n.id, mode, updated_by: email }),
-      });
-      if (!res.ok) throw new Error();
-      const out = await res.json();
-      if (!out || out.ok !== true) throw new Error();
+      await askServer(API.notifRuleSave, { email: user.email, notif_id: n.id, mode, updated_by: email });
     } catch {
       setRules((r) => {
         const c = { ...r };
@@ -2400,12 +2858,7 @@ function NotificationsScreen({ session, flash }) {
       {isAdmin && (
         <div style={styles.tabBar}>
           {[{ id: "mine", label: "ההתראות שלי" }, { id: "team", label: "הרשאות צוות" }].map((t) => (
-            <button key={t.id} onClick={() => setTab(t.id)} style={{
-              ...styles.tabBtn,
-              color: tab === t.id ? KAPPA.tealDark : "#8695A8",
-              borderBottomColor: tab === t.id ? KAPPA.teal : "transparent",
-              fontWeight: tab === t.id ? 800 : 600,
-            }}>{t.label}</button>
+            <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} style={{ ...styles.tabBtn, ...(tab === t.id ? styles.tabBtnOn : {}) }}>{t.label}</button>
           ))}
         </div>
       )}
@@ -2434,7 +2887,7 @@ function NotificationsScreen({ session, flash }) {
       {state === "ready" && (tab === "mine" || !isAdmin) && (
         <>
           {visible.length === 0 && (
-            <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: "#64748B" }}>
+            <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: KAPPA.sub }}>
               מנהל המערכת לא הקצה לך התראות מייל כרגע.
             </div>
           )}
@@ -2467,7 +2920,7 @@ function NotificationsScreen({ session, flash }) {
                       <button
                         style={{ ...styles.campToggleBtn, opacity: busy === k ? 0.5 : 1,
                           background: on ? KAPPA.tealSoft : "#F1F5F9",
-                          color: on ? KAPPA.tealDark : "#94A3B8",
+                          color: on ? KAPPA.tealDark : KAPPA.sub,
                           borderColor: on ? `${KAPPA.teal}55` : "#E2E8F0",
                           cursor: locked ? "not-allowed" : "pointer" }}
                         disabled={busy === k || locked}
@@ -2511,7 +2964,7 @@ function NotifPermissions({ users, rules, prefs, state, busy, onSet, onRetry }) 
   }
   if (!users.length) {
     return (
-      <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: "#64748B" }}>
+      <div style={{ ...styles.card, padding: "26px 28px", fontSize: 16, color: KAPPA.sub }}>
         אין עדיין משתמשים פעילים. הוסיפו את אנשי הצוות במסך המשתמשים, והם יופיעו כאן.
       </div>
     );
@@ -2574,7 +3027,7 @@ function NotifPermissions({ users, rules, prefs, state, busy, onSet, onRetry }) 
                                   );
                                 })}
                               </div>
-                              <div style={{ ...styles.permStatus, color: gets ? "#047857" : "#94A3B8" }}>
+                              <div style={{ ...styles.permStatus, color: gets ? "#047857" : KAPPA.sub }}>
                                 <span style={{ ...styles.permDot, background: gets ? "#10B981" : "#CBD5E1" }} />
                                 {gets ? "מקבל" : "לא מקבל"}
                               </div>
@@ -2605,10 +3058,10 @@ function NotifPermissions({ users, rules, prefs, state, busy, onSet, onRetry }) 
 
 function NavItem({ icon, label, active, onClick }) {
   return (
-    <button onClick={onClick} className="nav-item" style={{
+    <button onClick={onClick} className="nav-item" aria-current={active ? "page" : undefined} style={{
       ...styles.navItem,
       background: active ? "rgba(31,169,184,0.14)" : "transparent",
-      color: active ? "#fff" : "rgba(255,255,255,0.62)",
+      color: active ? "#fff" : "rgba(255,255,255,0.78)",
     }}>
       <span style={{ opacity: active ? 1 : 0.7 }}>{icon}</span>{label}
       {active && <span style={styles.navActive} />}
@@ -2620,10 +3073,10 @@ function BottomNavItem({ icon, label, active, onClick }) {
   return (
     <button onClick={onClick} style={{
       ...styles.bottomNavItem,
-      color: active ? KAPPA.teal : "#94A3B8",
-    }}>
+      color: active ? KAPPA.action : KAPPA.sub,
+    }} aria-current={active ? "page" : undefined}>
       {icon}
-      <span style={{ fontSize: 11, fontWeight: active ? 700 : 600 }}>{label}</span>
+      <span style={{ fontSize: 13, fontWeight: active ? 700 : 500, whiteSpace: "nowrap" }}>{label}</span>
     </button>
   );
 }
@@ -2693,14 +3146,14 @@ function RangePicker({ value, onChange, customFrom, customTo, onCustom }) {
         {RANGES.map((r) => (
           <button key={r.id} onClick={() => onChange(r.id)} style={{
             ...styles.rangeBtn,
-            background: value === r.id ? KAPPA.teal : "#fff",
+            background: value === r.id ? KAPPA.action : "#fff",
             color: value === r.id ? "#fff" : KAPPA.graphite,
             borderColor: value === r.id ? KAPPA.teal : "#E2E8F0",
           }}>{r.label}</button>
         ))}
         <button onClick={() => onChange("custom")} style={{
           ...styles.rangeBtn,
-          background: value === "custom" ? KAPPA.teal : "#fff",
+          background: value === "custom" ? KAPPA.action : "#fff",
           color: value === "custom" ? "#fff" : KAPPA.graphite,
           borderColor: value === "custom" ? KAPPA.teal : "#E2E8F0",
         }}>טווח מותאם</button>
@@ -2740,20 +3193,33 @@ function Bar({ label, count, max, color, suffix }) {
 // path rather than as steps of it.
 const FUNNEL_PATH = ["new", "contact", "meeting", "interested", "closed"];
 
-// Every stage each lead has ever been moved into, from the Events log.
+// Every stage each lead has ever been moved into, from the Events log. A move
+// that was undone within a few minutes (dropped on the wrong column, "בטל")
+// never happened as far as the numbers go: it and the way back are both left out.
+const UNDO_MS = 3 * 60000;
 function stagesByLead(events) {
-  const m = new Map();
+  const byLead = new Map();
   events.forEach((e) => {
-    const id = String(e.lead_id || "").trim();
+    const id = String(e.lead_id || "").trim(), at = eventTime(e);
     if (!id) return;
-    if (!m.has(id)) m.set(id, new Set());
-    m.get(id).add(String(e.to_stage || "").trim());
+    if (!byLead.has(id)) byLead.set(id, []);
+    byLead.get(id).push({ from: String(e.from_stage || "").trim(), to: String(e.to_stage || "").trim(), at: at ? at.getTime() : 0 });
   });
-  return m;
+  const out = new Map();
+  byLead.forEach((list, id) => {
+    const kept = [];
+    list.sort((a, b) => a.at - b.at).forEach((e) => {
+      const last = kept[kept.length - 1];
+      if (last && last.from && last.from === e.to && last.to === e.from && e.at - last.at <= UNDO_MS) kept.pop();
+      else kept.push(e);
+    });
+    out.set(id, new Set(kept.map((e) => e.to)));
+  });
+  return out;
 }
 // How far along FUNNEL_PATH a lead got: the furthest of its current stage and
 // every stage in its history. Reaching a step counts as passing all the steps
-// before it, so a lead that went straight from "בתיאום פגישה" to "מעוניין" still
+// before it, so a lead that went straight from "בתיאום פגישה" to a yes still
 // counts as having reached the meeting, and a lead lost after a meeting still
 // counts for the meeting. That keeps every conversion rate at or below 100%.
 // Creating a lead isn't logged as an event, so every lead starts at "new".
@@ -2781,7 +3247,7 @@ function FunnelTab({ events, bounds, leads }) {
     return (
       <div style={styles.card}>
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>משפך והמרות</h3></div>
-        <div style={{ padding: "0 26px 22px", color: "#64748B", fontSize: 14 }}>אין לידים שנוצרו בטווח שנבחר.</div>
+        <div style={{ padding: "0 26px 22px", color: KAPPA.sub, fontSize: 14 }}>אין לידים שנוצרו בטווח שנבחר.</div>
       </div>
     );
   }
@@ -2791,14 +3257,13 @@ function FunnelTab({ events, bounds, leads }) {
   const rows = cohort.map((l) => {
     const r = reachIndex(l, history);
     const fut = everIn(l, history, "future");
-    // Moving on to "מתלבט" or past it means the meeting took place; "מתלבט"
-    // also implies one was set, even if the card skipped "נקבעה פגישה". A lead
-    // that said no right after its meeting goes straight to "לא מעוניין", so a
-    // lost lead whose meeting date has passed counts as held too. Leads still
-    // sitting in "נקבעה פגישה" past their date don't (no-show or not updated).
-    const met = r >= meetingAt || fut;
+    // A meeting was set if the lead has a meeting date, or moved to a stage
+    // that comes with one. It took place if the lead went on to "מתלבט" or
+    // further, or said no after its date had passed. Leads still sitting in
+    // "נקבעה פגישה" past their date don't count (no-show or not updated).
     const md = parseDMY(l.meeting_date);
-    const lostAfterMeeting = l.stage === "lost" && met && !!md && md < startOfToday();
+    const met = r >= meetingAt || fut || !!md;
+    const lostAfterMeeting = l.stage === "lost" && !!md && md < startOfToday();
     return { r, met, held: fut || r >= interestedAt || lostAfterMeeting };
   });
   const funnelSteps = [
@@ -2823,7 +3288,7 @@ function FunnelTab({ events, bounds, leads }) {
   const stillOpen = cohort.filter((l) => FUNNEL_STAGES.includes(l.stage)).length;
   const closedCount = counts[counts.length - 1].count;
   const overall = Math.round((closedCount / cohort.length) * 100);
-  const rateColor = (r) => (r == null ? "#94A3B8" : r >= 50 ? "#10B981" : r >= 25 ? "#F59E0B" : "#EF4444");
+  const rateColor = (r) => (r == null ? KAPPA.sub : r >= 50 ? "#047857" : r >= 25 ? "#B45309" : "#B42318");
 
   // Lost reasons for the cohort, most common first; leads with no reason picked
   // are shown as such rather than dropped, so the total adds up.
@@ -2840,7 +3305,7 @@ function FunnelTab({ events, bounds, leads }) {
       <div style={styles.card}>
         <div style={styles.cardHead}>
           <h3 style={styles.cardTitle}>עד איפה הגיעו הלידים</h3>
-          <div style={styles.convMeta}>מתוך {cohort.length} לידים שנוצרו בתקופה. ליד נספר בכל שלב שהגיע אליו או עבר אותו.</div>
+          <div style={styles.convMeta}>מתוך {countOf(cohort.length, "ליד אחד שנוצר", "לידים שנוצרו")} בתקופה. ליד נספר בכל שלב שהגיע אליו או עבר אותו.</div>
         </div>
         <div style={{ padding: "8px 4px" }}>
           {counts.map((c) => <Bar key={c.id} label={c.label} count={c.count} max={maxCount} color={c.color} />)}
@@ -2852,7 +3317,7 @@ function FunnelTab({ events, bounds, leads }) {
       </div>
       <div style={styles.card}>
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>שיעורי המרה בין שלבים</h3></div>
-        <div style={{ padding: "6px 4px" }}>
+        <div style={{ padding: "6px 22px 10px" }}>
           {steps.map((st, i) => (
             <div key={i} style={styles.convRow}>
               <div style={{ flex: 1, minWidth: 0 }}>
@@ -2878,7 +3343,7 @@ function FunnelTab({ events, bounds, leads }) {
               <div style={{ ...styles.convLabel, fontWeight: 800 }}>מליד חדש לסגירה</div>
               <div style={styles.convMeta}>
                 {closedCount} מתוך {cohort.length}
-                {stillOpen > 0 && ` · ${stillOpen} עדיין בתהליך, כך שהאחוזים עוד יכולים לעלות`}
+                {stillOpen > 0 && ` · ${countOf(stillOpen, "אחד עדיין", "עדיין")} בתהליך, והאחוזים עוד יכולים לעלות`}
               </div>
             </div>
             <div style={{ ...styles.convRate, color: rateColor(overall) }}>{overall}%</div>
@@ -2889,7 +3354,7 @@ function FunnelTab({ events, bounds, leads }) {
         <div style={styles.card}>
           <div style={styles.cardHead}>
             <h3 style={styles.cardTitle}>למה לידים לא המשיכו</h3>
-            <div style={styles.convMeta}>{lostLeads.length} לידים מהתקופה בשלב "{stageOf("lost").label}"</div>
+            <div style={styles.convMeta}>{countOf(lostLeads.length, "ליד אחד", "לידים")} מהתקופה בשלב "{stageOf("lost").label}"</div>
           </div>
           <div style={{ padding: "8px 4px" }}>
             {reasons.map(([r, n]) => <Bar key={r} label={r} count={n} max={maxReason} color={r === "ללא סיבה" ? "#CBD5E1" : "#94A3B8"} />)}
@@ -2917,13 +3382,15 @@ function CampaignsTab({ leads, costs, bounds, events }) {
     const cs = periodCosts.filter((c) => String(c.campaign || "").trim() === name);
     const totals = sumByCurrency(cs);
     const closed = ls.filter((l) => l.stage === "closed").length;
-    // Reached "מעוניין" at some point, even if it later closed or dropped out.
+    // Said yes at some point, even if it later closed or dropped out.
     const interested = ls.filter((l) => reachIndex(l, history) >= FUNNEL_PATH.indexOf("interested")).length;
     const unreachable = ls.filter((l) => l.stage === "lost" && String(l.lost_reason || "").trim() === UNREACHABLE_REASON).length;
     return { name, leads: ls.length, closed, interested, unreachable, totals };
   }).sort((a, b) => b.leads - a.leads);
 
   const maxLeads = Math.max(1, ...rows.map((r) => r.leads));
+  // Until a cost is recorded there is nothing to show in the cost columns.
+  const anyCost = hasCost(sumByCurrency(costs));
   const grandTotals = sumByCurrency(periodCosts);
 
   // Cost per lead is only meaningful when there are both costs and leads;
@@ -2935,19 +3402,19 @@ function CampaignsTab({ leads, costs, bounds, events }) {
     <div>
       <div style={styles.kpiRow} className="kpi-row">
         <Kpi icon={<Users size={20} />} tint={KAPPA.teal} label="לידים בתקופה" value={periodLeads.length} />
-        <Kpi icon={<Target size={20} />} tint="#8B5CF6" label="קמפיינים פעילים" value={rows.length} />
-        <Kpi icon={<Wallet size={20} />} tint="#F59E0B" label="עלות בתקופה" value={<span title={fxBreakdown(grandTotals)}>{totalText(grandTotals)}</span>} />
+        <Kpi icon={<Target size={20} />} tint="#6D28D9" label="קמפיינים שהביאו לידים" value={rows.filter((r) => r.leads > 0).length} />
+        {anyCost && <Kpi icon={<Wallet size={20} />} tint="#B45309" label="עלות בתקופה" value={<span title={fxBreakdown(grandTotals)}>{totalText(grandTotals)}</span>} />}
         <Kpi icon={<CheckCircle2 size={20} />} tint="#10B981" label="סגרו בתקופה" value={periodLeads.filter((l) => l.stage === "closed").length} />
       </div>
 
       <div style={styles.card}>
         <div style={styles.cardHead}>
           <h3 style={styles.cardTitle}>ביצועים לפי קמפיין</h3>
-          <span style={styles.cardHint}>תיעוד ועריכה של עלויות נעשים במסך הקמפיינים, בתוך כרטיס הקמפיין</span>
+          <span style={styles.cardHint}>{anyCost ? "עלויות נרשמות במסך הקמפיינים, בתוך כרטיס הקמפיין" : "עלות לליד ולסגירה יופיעו כאן אחרי שתירשם עלות במסך הקמפיינים"}</span>
         </div>
 
         {rows.length === 0 ? (
-          <div style={{ padding: "18px 4px", color: "#64748B", fontSize: 14 }}>אין לידים או עלויות בטווח שנבחר.</div>
+          <div style={{ padding: "18px 4px", color: KAPPA.sub, fontSize: 14 }}>אין לידים או עלויות בטווח שנבחר.</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={styles.statTable}>
@@ -2955,12 +3422,10 @@ function CampaignsTab({ leads, costs, bounds, events }) {
                 <tr>
                   <th style={styles.th}>קמפיין</th>
                   <th style={styles.th}>לידים</th>
-                  <th style={styles.th}>מעוניינים</th>
+                  <th style={styles.th}>אמרו כן</th>
                   <th style={styles.th}>סגרו</th>
                   <th style={styles.th} title={UNREACHABLE_REASON}>לא עונים</th>
-                  <th style={styles.th}>עלות</th>
-                  <th style={styles.th}>עלות לליד</th>
-                  <th style={styles.th}>עלות לסגירה</th>
+                  {anyCost && <><th style={styles.th}>עלות</th><th style={styles.th}>עלות לליד</th><th style={styles.th}>עלות לסגירה</th></>}
                 </tr>
               </thead>
               <tbody>
@@ -2971,9 +3436,13 @@ function CampaignsTab({ leads, costs, bounds, events }) {
                     <td style={styles.td}>{r.interested}</td>
                     <td style={styles.td}>{r.closed}</td>
                     <td style={styles.td}>{r.unreachable || "—"}</td>
-                    <td style={styles.td} title={fxBreakdown(r.totals)}>{totalText(r.totals)}</td>
-                    <td style={styles.td}>{perLead(r.totals, r.leads)}</td>
-                    <td style={styles.td}>{perLead(r.totals, r.closed)}</td>
+                    {anyCost && (
+                      <>
+                        <td style={styles.td} title={fxBreakdown(r.totals)}>{totalText(r.totals)}</td>
+                        <td style={styles.td}>{perLead(r.totals, r.leads)}</td>
+                        <td style={styles.td}>{perLead(r.totals, r.closed)}</td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -2997,206 +3466,246 @@ function CampaignsTab({ leads, costs, bounds, events }) {
 }
 const CAMPAIGN_COLORS = ["#1FA9B8", "#8B5CF6", "#F59E0B", "#10B981", "#6366F1", "#EF4444", "#0EA5E9"];
 
-const ANALYTICS_TABS = [
-  { id: "overview", label: "סקירה כללית" },
+const STATS_TABS = [
   { id: "funnel", label: "משפך והמרות" },
   { id: "campaigns", label: "קמפיינים" },
 ];
-
-function Analytics({ stats, leads, allLeads, onOpen, onFilterClick, session, flash }) {
-  const [tab, setTab] = useState("overview");
+function StatsScreen({ leads }) {
+  const [tab, setTab] = useState("funnel");
   const [range, setRange] = useState("all");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
-  // Events + costs come from the shared provider, so switching screens doesn't
-  // refetch them. Loaded lazily: most sessions never leave the overview.
-  const { events, costs, state, ensure, reload: load } = useStats();
-  useEffect(() => {
-    if (tab === "funnel" || tab === "campaigns") ensure();
-  }, [tab, ensure]);
-
+  const { events, costs, state, ensure, reload } = useStats();
+  useEffect(() => { ensure(); }, [ensure]);
   const bounds = rangeBounds(range, customFrom, customTo);
-
   return (
     <div>
-      <h1 style={styles.pageTitle}>סטטיסטיקות</h1>
-      <div style={styles.tabBar}>
-        {ANALYTICS_TABS.map((t) => (
-          <button key={t.id} onClick={() => setTab(t.id)} style={{
-            ...styles.tabBtn,
-            color: tab === t.id ? KAPPA.tealDark : "#8695A8",
-            borderBottomColor: tab === t.id ? KAPPA.teal : "transparent",
-            fontWeight: tab === t.id ? 800 : 600,
-          }}>{t.label}</button>
+      <h1 style={styles.pageTitle}>נתונים</h1>
+      <div style={styles.tabBar} role="tablist">
+        {STATS_TABS.map((t) => (
+          <button key={t.id} role="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)} style={{ ...styles.tabBtn, ...(tab === t.id ? styles.tabBtnOn : {}) }}>{t.label}</button>
         ))}
       </div>
-
-      {tab === "overview" && (
-        <>
-          <p style={styles.pageSub}>תמונת מצב של משפך המשקיעים</p>
-          <Dashboard stats={stats} leads={leads} onOpen={onOpen} onFilterClick={onFilterClick} />
-        </>
+      <RangePicker value={range} onChange={setRange} customFrom={customFrom} customTo={customTo}
+        onCustom={(f, t) => { setCustomFrom(f); setCustomTo(t); }} />
+      {(state === "loading" || state === "idle") && (
+        <div style={styles.centerState}><RefreshCw size={26} color={KAPPA.teal} className="spin" /><p style={styles.stateText}>טוען נתונים…</p></div>
       )}
-
-      {(tab === "funnel" || tab === "campaigns") && (
-        <>
-          <RangePicker value={range} onChange={setRange} customFrom={customFrom} customTo={customTo}
-            onCustom={(f, t) => { setCustomFrom(f); setCustomTo(t); }} />
-          {state === "loading" && (
-            <div style={styles.centerState}><RefreshCw size={26} color={KAPPA.teal} className="spin" /><p style={styles.stateText}>טוען נתונים…</p></div>
-          )}
-          {state === "error" && (
-            <div style={styles.centerState}>
-              <AlertCircle size={32} color="#EF4444" />
-              <p style={styles.stateText}>לא הצלחנו לטעון את הנתונים.</p>
-              <button style={styles.retryBtn} onClick={load}>נסה שוב</button>
-            </div>
-          )}
-          {(state === "ready" || state === "idle") && tab === "funnel" && <FunnelTab events={events} bounds={bounds} leads={allLeads} />}
-          {(state === "ready" || state === "idle") && tab === "campaigns" && (
-            <CampaignsTab leads={allLeads} costs={costs} bounds={bounds} events={events} />
-          )}
-        </>
+      {state === "error" && (
+        <div style={styles.centerState}>
+          <AlertCircle size={32} color="#B91C1C" />
+          <p style={styles.stateText}>לא הצלחנו לטעון את הנתונים.</p>
+          <button style={styles.retryBtn} onClick={reload}>נסה שוב</button>
+        </div>
       )}
+      {state === "ready" && tab === "funnel" && <FunnelTab events={events} bounds={bounds} leads={leads} />}
+      {state === "ready" && tab === "campaigns" && <CampaignsTab leads={leads} costs={costs} bounds={bounds} events={events} />}
     </div>
   );
 }
 
-function Dashboard({ stats, leads, onOpen, onFilterClick }) {
-  // Newest first. created_at is date-only, so leads added on the same day would
-  // tie; those fall back to sheet order, where a later row is the later entry.
-  const recent = leads
-    .map((l, i) => ({ l, i }))
-    .sort((a, b) => {
-      const da = parseDMY(a.l.created_at), db = parseDMY(b.l.created_at);
-      if (da && db && da.getTime() !== db.getTime()) return db.getTime() - da.getTime();
-      if (da && !db) return -1;
-      if (!da && db) return 1;
-      return b.i - a.i;
-    })
-    .slice(0, 6)
-    .map((x) => x.l);
-  const byStage = STAGES.map((s) => ({ ...s, count: leads.filter((l) => l.stage === s.id).length }));
-  const maxCount = Math.max(1, ...byStage.map((s) => s.count));
+// ============ What has to be done ============
+// One line per lead for its next call, whether it was entered as a date on the
+// lead or as a task, plus every other open task. `who` narrows it to one person.
+function workItems(leads, who) {
+  const theirs = (owner, lead) => !who || String(owner || lead.owner || "").trim().toLowerCase() === who;
+  const out = [];
+  leads.forEach((lead) => {
+    const open = parseTasks(lead).filter((t) => !t.done);
+    if (isInPlay(lead)) {
+      const calls = open.filter((t) => t.type === CALL_TYPE);
+      const date = parseDMY(lead.next_call);
+      const task = calls.find((t) => t.due === lead.next_call) || earliestOpenCall(calls) || calls[0] || null;
+      if ((date || task) && theirs(task && task.owner, lead)) {
+        out.push({ key: `${lead.id}:call`, kind: "call", lead, task, due: date || parseDMY(task.due), owner: (task && task.owner) || lead.owner || "" });
+      }
+    }
+    open.filter((t) => t.type !== CALL_TYPE && theirs(t.owner, lead))
+      .forEach((t) => out.push({ key: `${lead.id}:${t.id}`, kind: "task", lead, task: t, due: parseDMY(t.due), owner: t.owner || lead.owner || "" }));
+  });
+  return out.sort((a, b) => (a.due ? a.due.getTime() : Infinity) - (b.due ? b.due.getTime() : Infinity) || String(a.lead.name).localeCompare(String(b.lead.name), "he"));
+}
+// "שלי" when the person has anything of their own, otherwise everyone's. A
+// choice made by hand is remembered in this browser.
+const SCOPE_KEY = "kappa_scope";
+function useScope(leads, session) {
+  const me = String((session && session.email) || "").toLowerCase();
+  const [picked, setPicked] = useState(() => { try { return localStorage.getItem(SCOPE_KEY) || ""; } catch { return ""; } });
+  const hasOwn = useMemo(() => workItems(leads, me).length > 0, [leads, me]);
+  const scope = picked === "mine" || picked === "all" ? picked : (hasOwn ? "mine" : "all");
+  const pick = (v) => { setPicked(v); try { localStorage.setItem(SCOPE_KEY, v); } catch { /* per-browser convenience only */ } };
+  return { scope, pick, who: scope === "mine" ? me : "" };
+}
+const ScopeToggle = ({ scope, pick }) => (
+  <div style={styles.viewToggle} role="radiogroup" aria-label="של מי">
+    {[["mine", "שלי"], ["all", "של כולם"]].map(([id, label]) => (
+      <button key={id} role="radio" aria-checked={scope === id} onClick={() => pick(id)} style={{ ...styles.toggleBtn, ...(scope === id ? styles.toggleActive : {}) }}>{label}</button>
+    ))}
+  </div>
+);
 
-  // Follow-up calls, split by timing. Active leads only (skip lost).
-  const today = startOfToday();
-  const withCall = leads
-    .filter((l) => l.stage !== "lost" && l.stage !== "closed" && parseDMY(l.next_call))
-    .map((l) => ({ lead: l, date: parseDMY(l.next_call) }));
-  // Overdue: call date is before today. Oldest (most overdue) first.
-  const overdue = withCall.filter((x) => x.date < today).sort((a, b) => a.date - b.date);
-  // Upcoming: call date is today or later. Soonest (closest to today) first.
-  const upcoming = withCall.filter((x) => x.date >= today).sort((a, b) => a.date - b.date);
-
+// Dial and WhatsApp, for anyone with a number.
+function ContactButtons({ phone, icons, stop }) {
+  const tel = telLink(phone), wa = waLink(phone);
+  if (!tel) return null;
+  const hold = stop ? { onClick: (e) => e.stopPropagation(), onPointerDown: (e) => e.stopPropagation() } : {};
+  const st = icons ? styles.iconAct : styles.workBtn;
   return (
-    <div>
-      <div style={styles.kpiRow} className="kpi-row">
-        <Kpi icon={<Users size={20} />} tint={KAPPA.teal} label="לידים פעילים" value={stats.total} onClick={() => onFilterClick(FUNNEL_STAGES)} />
-        <Kpi icon={<CheckCircle2 size={20} />} tint="#10B981" label="מעוניינים להשקיע" value={stats.interested} onClick={() => onFilterClick(["interested"])} />
-        <Kpi icon={<TrendingUp size={20} />} tint="#8B5CF6" label="פוטנציאל במשפך לידים" value={fmtMoney(stats.pipeline)} onClick={() => onFilterClick(FUNNEL_STAGES)} />
-        <Kpi icon={<Wallet size={20} />} tint="#F59E0B" label="התחייבו / סגרו" value={fmtMoney(stats.committed)} onClick={() => onFilterClick(["interested", "closed"])} />
-        <Kpi icon={<Clock size={20} />} tint="#EF4444" label={`תקועים ${STAGE_AGE_LIMIT}+ ימים`} value={stats.stuck} onClick={() => onFilterClick(FUNNEL_STAGES, true)} />
-      </div>
-      <div style={{ ...styles.callsDivider, marginTop: 6 }}>
-        <span style={styles.callsDividerLine} />
-        <span style={styles.callsDividerLabel}><Phone size={14} /> מעקב שיחות</span>
-        <span style={styles.callsDividerLine} />
-      </div>
-      <div style={styles.dashGrid} className="dash-grid">
-        <CallList title="שיחות שעבר זמנן" tint="#EF4444" icon={<Clock size={17} />} items={overdue} emptyText="אין שיחות באיחור 🎉" onOpen={onOpen} />
-        <CallList title="שיחות קרובות" tint={KAPPA.teal} icon={<CalendarClock size={17} />} items={upcoming} emptyText="אין שיחות מתוזמנות" onOpen={onOpen} />
-      </div>
-      <div style={styles.callsDivider}>
-        <span style={styles.callsDividerLine} />
-        <span style={styles.callsDividerLabel}><LayoutGrid size={14} /> תמונת מצב לידים</span>
-        <span style={styles.callsDividerLine} />
-      </div>
-      <div style={styles.dashGrid} className="dash-grid">
-        <div style={styles.card}>
-          <div style={styles.cardHead}><h3 style={styles.cardTitle}>פילוח לפי שלב</h3></div>
-          <div style={{ padding: "8px 4px" }}>
-            {byStage.map((s) => (
-              <div key={s.id} style={styles.barRow}>
-                <span style={styles.barLabel}>{s.label}</span>
-                <div style={styles.barTrack}><div style={{ ...styles.barFill, width: `${(s.count / maxCount) * 100}%`, background: s.color }} /></div>
-                <span style={styles.barCount}>{s.count}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div style={styles.card}>
-          <div style={styles.cardHead}><h3 style={styles.cardTitle}>לידים אחרונים</h3></div>
-          <div>
-            {recent.map((l) => {
-              const st = stageOf(l.stage);
-              return (
-                <button key={l.id} className="row-btn" style={styles.recentRowLg} onClick={() => onOpen(l)}>
-                  <div style={{ ...styles.avatarDash, background: st.soft, color: st.color }}>{initials(l.name)}</div>
-                  <div style={{ flex: 1, textAlign: "right" }}>
-                    <div style={styles.recentNameLg}>{l.name}</div>
-                    <div style={styles.recentMetaLg}>{l.campaign} · {fmtMoney(l.amount)}</div>
-                  </div>
-                  <span style={{ ...styles.chipLg, background: st.soft, color: st.color }}>{st.label}</span>
-                  <ChevronLeft size={16} color="#CBD5E1" />
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
-    </div>
+    <>
+      <a href={tel} style={st} {...hold} title={`חיוג ל-${fmtPhone(phone)}`} aria-label="חיוג"><Phone size={icons ? 15 : 17} />{!icons && " חייג"}</a>
+      {wa && <a href={wa} target="_blank" rel="noopener noreferrer" style={st} {...hold} title="הודעת WhatsApp" aria-label="WhatsApp"><MessageCircle size={icons ? 15 : 17} />{!icons && <span dir="ltr">WhatsApp</span>}</a>}
+    </>
   );
 }
 
-// A dashboard block listing leads by their next_call date.
-// Now sits at the top of the dashboard, so a long backlog is capped (with a
-// "show all") instead of pushing the rest of the dashboard off screen.
-const CALL_LIST_LIMIT = 6;
-function CallList({ title, tint, icon, items, emptyText, onOpen }) {
-  const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? items : items.slice(0, CALL_LIST_LIMIT);
-  const hidden = items.length - visible.length;
+// One thing to do: whose lead, what, by when, and the buttons to do it.
+function WorkRow({ item, work, showOwner }) {
+  const { lead, task, due, kind } = item;
+  const { canEdit, rows: userRows } = useUsers();
+  const { label: typeLabel } = useTaskTypes();
+  const days = due ? dayDiff(due, startOfToday()) : null;
+  const late = days != null && days < 0;
+  const isCall = kind === "call", ask = !!(task && task.ask), pay = !!task && task.type === REFERRAL_FEE_TYPE && !ask;
+  const what = isCall ? typeLabel(CALL_TYPE) : String((task && task.title) || typeLabel(task && task.type));
+  const about = [what, Number(lead.amount) > 0 && fmtMoney(lead.amount), lead.track, showOwner && item.owner && ownerLabel(item.owner, userRows)].filter(Boolean);
+  const note = isCall ? lastNote(lead.summary) : "";
+  const chip = days == null ? "בלי תאריך" : late ? `באיחור ${daysText(-days)}` : days === 0 ? "היום" : days === 1 ? "מחר" : fmtDay(due);
   return (
-    <div style={{ ...styles.callCard, borderTop: `4px solid ${tint}` }}>
-      <div style={styles.callCardHead}>
-        <div style={{ ...styles.callCardIconBadge, background: tint + "18", color: tint }}>{icon}</div>
-        <h3 style={styles.callCardTitle}>{title}</h3>
-        <span style={{ ...styles.callCount, background: tint + "18", color: tint }}>{items.length}</span>
+    <div className="work-row" style={styles.workRow}>
+      <div className="work-main" style={{ minWidth: 0 }}>
+        <div style={styles.workTop}>
+          <button className="work-name" style={styles.workName} onClick={() => work.onOpen(lead)}>{lead.name}</button>
+          <span className="work-chip" style={{ ...styles.workChip, ...(late ? styles.workChipLate : days === 0 ? styles.workChipToday : {}) }}>{chip}</span>
+        </div>
+        <div style={styles.workMeta}>{about.map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<bdi>{x}</bdi></React.Fragment>)}</div>
+        {note && <div style={styles.workNote}>{note}</div>}
       </div>
-      <div>
-        {items.length === 0 && <div style={styles.callEmpty}>{emptyText}</div>}
-        {visible.map(({ lead, date }) => {
-          const st = stageOf(lead.stage);
-          const days = Math.round((date - startOfToday()) / 86400000);
-          const when = days === 0 ? "היום" : days < 0 ? `לפני ${Math.abs(days)} ימים` : `בעוד ${days} ימים`;
-          return (
-            <button key={lead.id} className="row-btn" style={styles.recentRowLg} onClick={() => onOpen(lead)}>
-              <div style={{ ...styles.avatarDash, background: st.soft, color: st.color }}>{initials(lead.name)}</div>
-              <div style={{ flex: 1, textAlign: "right" }}>
-                <div style={styles.recentNameLg}>{lead.name}</div>
-                <div style={styles.recentMetaLg}>{lead.next_call} · {st.label}</div>
-              </div>
-              <span style={{ ...styles.chipLg, background: tint === "#EF4444" ? "#FEF2F2" : KAPPA.tealSoft, color: tint }}>{when}</span>
-              <ChevronLeft size={16} color="#CBD5E1" />
-            </button>
-          );
-        })}
-        {items.length > CALL_LIST_LIMIT && (
-          <button style={styles.callMoreBtn} onClick={() => setShowAll((v) => !v)}>
-            {showAll ? "הצג פחות ▲" : `הצג עוד ${hidden} ▼`}
-          </button>
+      <div className="work-btns" style={styles.workBtns}>
+        {canEdit && isCall && <button className="work-do" style={{ ...styles.workBtn, ...styles.workDo }} onClick={() => work.onSummary(lead)}>סיכום שיחה</button>}
+        {canEdit && ask && (
+          <>
+            <button className="work-do" style={{ ...styles.workBtn, ...styles.workDo }} onClick={() => work.onFee(lead, FEE_YES)}>כן, מגיעים</button>
+            <button style={styles.workBtn} onClick={() => work.onFee(lead, FEE_NO)}>לא מגיעים</button>
+          </>
+        )}
+        {canEdit && !isCall && !ask && <button className="work-do" style={{ ...styles.workBtn, ...styles.workDo }} onClick={() => work.onToggle(lead, task.id)}>{pay ? "שולם" : "בוצע"}</button>}
+        {!ask && !pay && <ContactButtons phone={lead.phone} />}
+        {canEdit && !ask && (
+          <button style={{ ...styles.workBtn, ...styles.workSnooze }} title="דחה יום" aria-label="דחה יום"
+            onClick={() => (isCall && lead.next_call ? work.onSnoozeCall(lead) : work.onSnoozeTask(lead, task.id))}><CalendarClock size={17} /><span className="work-snooze-text">דחה יום</span></button>
         )}
       </div>
     </div>
   );
 }
+function WorkList({ title, tone, items, work, showOwner, empty, limit = 8 }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, limit);
+  if (!items.length && !empty) return null;
+  return (
+    <section style={{ marginBottom: 22 }}>
+      <h2 style={styles.workHead}><span style={{ color: tone || KAPPA.ink }}>{title}</span>{items.length > 0 && <span style={styles.workCount}>{items.length}</span>}</h2>
+      {items.length === 0 ? <div style={styles.workEmpty}>{empty}</div> : (
+        <div style={styles.workList}>
+          {shown.map((it) => <WorkRow key={it.key} item={it} work={work} showOwner={showOwner} />)}
+        </div>
+      )}
+      {items.length > limit && <button style={styles.callMoreBtn} onClick={() => setAll((v) => !v)}>{all ? "הצג פחות ▲" : `הצג עוד ${items.length - limit} ▼`}</button>}
+    </section>
+  );
+}
+
+// ============ היום שלי ============
+// Opens on what has to be done; the numbers come after it.
+function Today({ leads, stats, session, name, work, onNumber, onStats, isMobile }) {
+  const { scope, pick, who } = useScope(leads, session);
+  const { rows: team } = useUsers();
+  const items = useMemo(() => workItems(leads, who), [leads, who]);
+  const today = startOfToday(), week = addDays(today, 7);
+  const late = items.filter((x) => x.due && x.due < today);
+  const now = items.filter((x) => x.due && x.due.getTime() === today.getTime());
+  const soon = items.filter((x) => x.due && x.due > today && x.due <= week);
+  const showOwner = scope === "all";
+  // Newest first; leads of the same day fall back to id order (ids are
+  // creation times).
+  const recent = useMemo(() => newestFirst(leads).slice(0, 6), [leads]);
+  const byStage = STAGES.map((s) => ({ ...s, count: leads.filter((l) => l.stage === s.id).length }));
+  const most = Math.max(1, ...byStage.map((s) => s.count));
+  const first = String(name || "").trim().split(/\s+/)[0];
+  return (
+    <div>
+      <div style={styles.pageHeadRow}>
+        <div>
+          <h1 style={styles.pageTitle}>היום שלי</h1>
+          <p style={{ ...styles.pageSub, marginBottom: 0 }}>{first ? `שלום ${first} · ` : ""}{fmtDay(today)}</p>
+        </div>
+        {team.filter((u) => u.active).length > 1 && <ScopeToggle scope={scope} pick={pick} />}
+      </div>
+
+      <WorkList title="באיחור" tone="#B42318" items={late} work={work} showOwner={showOwner} />
+      <WorkList title="להיום" items={now} work={work} showOwner={showOwner} empty={late.length ? "אין משהו נוסף להיום." : "אין שיחות או משימות להיום."} />
+      <WorkList title="בשבוע הקרוב" items={soon} work={work} showOwner={showOwner} limit={5} empty={items.length ? "" : "גם בשבוע הקרוב אין כלום. שיחה הבאה או משימה נקבעות בכרטיס הליד."} />
+
+      <h2 style={{ ...styles.workHead, marginTop: 30 }}>המספרים</h2>
+      <div style={styles.kpiRow} className="kpi-row">
+        <Kpi icon={<Users size={20} />} tint={KAPPA.action} label="לידים פעילים" value={stats.total} onClick={() => onNumber(FUNNEL_STAGES)} />
+        <Kpi icon={<CheckCircle2 size={20} />} tint="#047857" label="אמרו כן ל-Kappa" value={stats.interested} onClick={() => onNumber(["interested"])} />
+        <Kpi icon={<TrendingUp size={20} />} tint="#6D28D9" label="פוטנציאל בלידים הפעילים" value={fmtMoney(stats.pipeline)} onClick={() => onNumber(FUNNEL_STAGES)} />
+        <Kpi icon={<Wallet size={20} />} tint="#B45309" label="אמרו כן וסגרו" value={fmtMoney(stats.committed)} onClick={() => onNumber(["interested", "closed"])} />
+        <Kpi icon={<Clock size={20} />} tint="#B42318" label={`תקועים מעל ${STAGE_AGE_LIMIT} יום`} value={stats.stuck} onClick={() => onNumber(FUNNEL_STAGES, true)} />
+      </div>
+      <div style={styles.dashGrid} className="dash-grid">
+        <div style={styles.card}>
+          <div style={styles.cardHead}><h3 style={styles.cardTitle}>לידים לפי שלב</h3><button style={styles.linkBtn} onClick={onStats}>לכל הנתונים <ArrowLeft size={15} /></button></div>
+          <div style={{ padding: "8px 4px" }}>
+            {byStage.map((s) => (
+              <button key={s.id} className="row-btn" style={styles.barRowBtn} onClick={() => onNumber([s.id])} title={`הצג את הלידים בשלב ${s.label}`}>
+                <span style={styles.barLabel}>{s.label}</span>
+                <span style={styles.barTrack}><span style={{ ...styles.barFill, display: "block", width: `${(s.count / most) * 100}%`, background: s.color }} /></span>
+                <span style={styles.barCount}>{s.count}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        <div style={styles.card}>
+          <div style={styles.cardHead}><h3 style={styles.cardTitle}>לידים אחרונים</h3></div>
+          {recent.map((l) => {
+            const st = stageOf(l.stage);
+            return (
+              <button key={l.id} className="row-btn" style={styles.recentRowLg} onClick={() => work.onOpen(l)}>
+                {!isMobile && <span style={{ ...styles.avatarDash, background: st.soft, color: st.text }}>{initials(l.name)}</span>}
+                <span style={{ flex: 1, minWidth: 0, textAlign: "right" }}>
+                  <span style={{ ...styles.recentNameLg, display: "block" }}>{l.name}</span>
+                  <span style={{ ...styles.recentMetaLg, display: "block" }}>{[l.campaign, Number(l.amount) > 0 && fmtMoney(l.amount), l.created_at].filter(Boolean).map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<bdi>{x}</bdi></React.Fragment>)}</span>
+                </span>
+                <StageChip stage={st} />
+                <ChevronLeft size={16} color="#94A3B8" />
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+// Newest lead first. created_at has no hour, so leads of the same day go by id
+// (ids are creation times); a lead with no date goes last.
+const newestFirst = (arr) => [...arr].sort((a, b) => {
+  const da = parseDMY(a.created_at), db = parseDMY(b.created_at);
+  if (da && db && da - db !== 0) return db - da;
+  if (!!da !== !!db) return da ? -1 : 1;
+  return String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
+});
+// The number shrinks to the width of its card instead of breaking into two lines.
 function Kpi({ icon, tint, label, value, onClick }) {
+  const isMobile = useIsMobile();
+  const len = String(typeof value === "string" || typeof value === "number" ? value : "").length;
+  const size = !isMobile ? (len > 11 ? 24 : 30) : len > 10 ? 18 : len > 8 ? 20 : len > 6 ? 23 : 27;
   return (
     <div style={styles.kpi} className={onClick ? "kpi-clickable" : ""} onClick={onClick} role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined}
-      onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") onClick(); } : undefined}>
+      onKeyDown={onClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } } : undefined}>
       <div style={{ ...styles.kpiIcon, background: tint + "18", color: tint }}>{icon}</div>
-      <div style={styles.kpiValue}>{value}</div>
+      <div style={{ ...styles.kpiValue, fontSize: size, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{value}</div>
       <div style={styles.kpiLabel}>{label}</div>
     </div>
   );
@@ -3232,7 +3741,7 @@ function FilterDateInput({ value, onChange }) {
 }
 
 function PipelineFilterBar({ filters, onChange, isMobile, allLeads = [] }) {
-  const [open, setOpen] = useState(null); // null | 'created' | 'other' | 'stage' | 'campaign'
+  const [open, setOpen] = useState(null); // null | 'created' | 'other' | 'stage' | 'campaign' | 'all' (phone)
   const { all: knownCampaigns } = useCampaigns();
   // Every campaign in the managed list, plus any free-text campaign actually
   // carried by a lead (the "אחר" option), so no lead is unreachable by filter.
@@ -3247,7 +3756,7 @@ function PipelineFilterBar({ filters, onChange, isMobile, allLeads = [] }) {
   }, [allLeads, knownCampaigns]);
   const wrapRef = useRef(null);
   useEffect(() => {
-    if (!open) return;
+    if (!open || open === "all") return undefined;
     const onDocDown = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(null); };
     document.addEventListener("mousedown", onDocDown);
     return () => document.removeEventListener("mousedown", onDocDown);
@@ -3257,124 +3766,115 @@ function PipelineFilterBar({ filters, onChange, isMobile, allLeads = [] }) {
   const hasOther = !!(filters.dateFrom || filters.dateTo);
   const hasStages = filters.stages.length > 0;
   const hasCampaigns = filters.campaigns.length > 0;
-  const anyActive = hasCreated || hasOther || hasStages || hasCampaigns || filters.stuck;
+  const active = [hasCreated, hasOther, hasStages, hasCampaigns, filters.stuck].filter(Boolean).length;
   const dateFieldLabel = (DATE_FILTER_FIELDS.find((f) => f.id === filters.dateField) || DATE_FILTER_FIELDS[0]).label;
-
-  const toggleStage = (id) => {
-    onChange((f) => ({ ...f, stages: f.stages.includes(id) ? f.stages.filter((s) => s !== id) : [...f.stages, id] }));
+  const toggleIn = (key, id) => onChange((f) => ({ ...f, [key]: f[key].includes(id) ? f[key].filter((x) => x !== id) : [...f[key], id] }));
+  const clearAll = () => onChange(() => EMPTY_FILTERS);
+  const range = (from, to) => (
+    <div style={styles.filterPopRow}>
+      <div style={styles.filterPopField}>
+        <label style={styles.filterPopLabel}>מתאריך</label>
+        <FilterDateInput value={filters[from]} onChange={(v) => onChange((f) => ({ ...f, [from]: v }))} />
+      </div>
+      <div style={styles.filterPopField}>
+        <label style={styles.filterPopLabel}>עד תאריך</label>
+        <FilterDateInput value={filters[to]} onChange={(v) => onChange((f) => ({ ...f, [to]: v }))} />
+      </div>
+    </div>
+  );
+  const clear = (on, patch) => on && <button style={styles.filterPopClear} onClick={() => onChange((f) => ({ ...f, ...patch }))}>נקה</button>;
+  const boxes = {
+    created: <>{range("createdFrom", "createdTo")}{clear(hasCreated, { createdFrom: "", createdTo: "" })}</>,
+    other: (
+      <>
+        <div style={styles.filterPopField}>
+          <label style={styles.filterPopLabel}>לפי שדה</label>
+          <select style={styles.filterPopSelect} value={filters.dateField} onChange={(e) => onChange((f) => ({ ...f, dateField: e.target.value }))}>
+            {DATE_FILTER_FIELDS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
+          </select>
+        </div>
+        {range("dateFrom", "dateTo")}{clear(hasOther, { dateFrom: "", dateTo: "" })}
+      </>
+    ),
+    stage: (
+      <>
+        {STAGES.map((s) => (
+          <label key={s.id} style={styles.filterCheckRow}>
+            <input type="checkbox" checked={filters.stages.includes(s.id)} onChange={() => toggleIn("stages", s.id)} />
+            <span style={{ ...styles.filterCheckDot, background: s.color }} />{s.label}
+          </label>
+        ))}
+        {clear(hasStages, { stages: [] })}
+      </>
+    ),
+    campaign: (
+      <>
+        {campaignOptions.map((c) => (
+          <label key={c.id} style={styles.filterCheckRow}>
+            <input type="checkbox" checked={filters.campaigns.includes(c.id)} onChange={() => toggleIn("campaigns", c.id)} />
+            <span style={{ flex: 1 }}>{c.label}</span>
+            <span style={styles.filterCheckCount}>{c.count}</span>
+          </label>
+        ))}
+        {clear(hasCampaigns, { campaigns: [] })}
+      </>
+    ),
   };
-  const toggleCampaign = (id) => {
-    onChange((f) => ({ ...f, campaigns: f.campaigns.includes(id) ? f.campaigns.filter((c) => c !== id) : [...f.campaigns, id] }));
-  };
+  const stuckLabel = `תקועים מעל ${STAGE_AGE_LIMIT} יום`;
 
+  if (isMobile) {
+    const count = filterLeads(allLeads, filters).length;
+    return (
+      <div style={styles.filterBar}>
+        <button style={{ ...styles.filterBtn, ...(active ? styles.filterBtnActive : {}) }} onClick={() => setOpen("all")}><SlidersHorizontal size={16} /> סינון{active ? ` (${active})` : ""}</button>
+        {active > 0 && <button style={styles.filterClearAll} onClick={clearAll}>נקה סינון</button>}
+        {open === "all" && (
+          <Dialog title="סינון לידים" onClose={() => setOpen(null)}>
+            <div style={styles.dialogLabel}>שלב</div>{boxes.stage}
+            <label style={{ ...styles.filterCheckRow, marginTop: 8 }}><input type="checkbox" checked={filters.stuck} onChange={() => onChange((f) => ({ ...f, stuck: !f.stuck }))} />{stuckLabel}</label>
+            <div style={styles.dialogLabel}>קמפיין</div>{boxes.campaign}
+            <div style={styles.dialogLabel}>תאריך יצירה</div>{boxes.created}
+            <div style={styles.dialogLabel}>תאריך אחר</div>{boxes.other}
+            <div style={{ ...styles.dialogBtns, position: "sticky", bottom: -18, margin: "18px -22px -18px", padding: "10px 22px 18px", background: "#fff", borderTop: "1px solid #EEF2F6" }}>
+              <MainBtn onClick={() => setOpen(null)}>{count === 0 ? "אין לידים מתאימים" : `הצג ${countOf(count, "ליד אחד", "לידים")}`}</MainBtn>
+            </div>
+          </Dialog>
+        )}
+      </div>
+    );
+  }
+  const pop = (id, icon, label, on) => (
+    <div style={styles.filterBtnWrap}>
+      <button aria-expanded={open === id} style={{ ...styles.filterBtn, ...(on ? styles.filterBtnActive : {}) }} onClick={() => setOpen(open === id ? null : id)}>{icon}{label}</button>
+      {open === id && <div style={{ ...styles.filterPopover, ...(id === "campaign" ? { maxHeight: 340, overflowY: "auto" } : {}) }}>{boxes[id]}</div>}
+    </div>
+  );
   return (
     <div style={styles.filterBar} ref={wrapRef}>
-      <div style={styles.filterBtnWrap}>
-        <button style={{ ...styles.filterBtn, ...(hasCreated ? styles.filterBtnActive : {}) }} onClick={() => setOpen(open === "created" ? null : "created")}>
-          <CalendarClock size={14} />{isMobile ? "יצירה" : "תאריך יצירה"}{hasCreated && <span style={styles.filterDot} />}
-        </button>
-        {open === "created" && (
-          <div style={styles.filterPopover}>
-            <div style={styles.filterPopRow}>
-              <div style={styles.filterPopField}>
-                <label style={styles.filterPopLabel}>מתאריך</label>
-                <FilterDateInput value={filters.createdFrom} onChange={(v) => onChange((f) => ({ ...f, createdFrom: v }))} />
-              </div>
-              <div style={styles.filterPopField}>
-                <label style={styles.filterPopLabel}>עד תאריך</label>
-                <FilterDateInput value={filters.createdTo} onChange={(v) => onChange((f) => ({ ...f, createdTo: v }))} />
-              </div>
-            </div>
-            {hasCreated && <button style={styles.filterPopClear} onClick={() => onChange((f) => ({ ...f, createdFrom: "", createdTo: "" }))}>נקה</button>}
-          </div>
-        )}
-      </div>
-
-      <div style={styles.filterBtnWrap}>
-        <button style={{ ...styles.filterBtn, ...(hasOther ? styles.filterBtnActive : {}) }} onClick={() => setOpen(open === "other" ? null : "other")}>
-          <CalendarClock size={14} />{isMobile ? "תאריך" : `תאריך: ${dateFieldLabel}`}{hasOther && <span style={styles.filterDot} />}
-        </button>
-        {open === "other" && (
-          <div style={styles.filterPopover}>
-            <div style={styles.filterPopField}>
-              <label style={styles.filterPopLabel}>לפי שדה</label>
-              <select style={styles.filterPopSelect} value={filters.dateField} onChange={(e) => onChange((f) => ({ ...f, dateField: e.target.value }))}>
-                {DATE_FILTER_FIELDS.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
-              </select>
-            </div>
-            <div style={styles.filterPopRow}>
-              <div style={styles.filterPopField}>
-                <label style={styles.filterPopLabel}>מתאריך</label>
-                <FilterDateInput value={filters.dateFrom} onChange={(v) => onChange((f) => ({ ...f, dateFrom: v }))} />
-              </div>
-              <div style={styles.filterPopField}>
-                <label style={styles.filterPopLabel}>עד תאריך</label>
-                <FilterDateInput value={filters.dateTo} onChange={(v) => onChange((f) => ({ ...f, dateTo: v }))} />
-              </div>
-            </div>
-            {hasOther && <button style={styles.filterPopClear} onClick={() => onChange((f) => ({ ...f, dateFrom: "", dateTo: "" }))}>נקה</button>}
-          </div>
-        )}
-      </div>
-
-      <div style={styles.filterBtnWrap}>
-        <button style={{ ...styles.filterBtn, ...(hasStages ? styles.filterBtnActive : {}) }} onClick={() => setOpen(open === "stage" ? null : "stage")}>
-          <LayoutGrid size={14} />קבוצה{hasStages ? ` (${filters.stages.length})` : ""}
-        </button>
-        {open === "stage" && (
-          <div style={styles.filterPopover}>
-            {STAGES.map((s) => (
-              <label key={s.id} style={styles.filterCheckRow}>
-                <input type="checkbox" checked={filters.stages.includes(s.id)} onChange={() => toggleStage(s.id)} />
-                <span style={{ ...styles.filterCheckDot, background: s.color }} />{s.label}
-              </label>
-            ))}
-            {hasStages && <button style={styles.filterPopClear} onClick={() => onChange((f) => ({ ...f, stages: [] }))}>נקה בחירה</button>}
-          </div>
-        )}
-      </div>
-
-      <div style={styles.filterBtnWrap}>
-        <button style={{ ...styles.filterBtn, ...(hasCampaigns ? styles.filterBtnActive : {}) }} onClick={() => setOpen(open === "campaign" ? null : "campaign")}>
-          <Megaphone size={14} />קמפיין{hasCampaigns ? ` (${filters.campaigns.length})` : ""}
-        </button>
-        {open === "campaign" && (
-          <div style={{ ...styles.filterPopover, maxHeight: 340, overflowY: "auto" }}>
-            {campaignOptions.map((c) => (
-              <label key={c.id} style={styles.filterCheckRow}>
-                <input type="checkbox" checked={filters.campaigns.includes(c.id)} onChange={() => toggleCampaign(c.id)} />
-                <span style={{ flex: 1 }}>{c.label}</span>
-                <span style={styles.filterCheckCount}>{c.count}</span>
-              </label>
-            ))}
-            {hasCampaigns && <button style={styles.filterPopClear} onClick={() => onChange((f) => ({ ...f, campaigns: [] }))}>נקה בחירה</button>}
-          </div>
-        )}
-      </div>
-
-      <button
-        style={{ ...styles.filterBtn, ...(filters.stuck ? styles.filterBtnActive : {}) }}
-        onClick={() => onChange((f) => ({ ...f, stuck: !f.stuck }))}>
-        <Clock size={14} />תקועים {STAGE_AGE_LIMIT}+{filters.stuck && <span style={styles.filterDot} />}
+      {pop("stage", <LayoutGrid size={15} />, `שלב${hasStages ? ` (${filters.stages.length})` : ""}`, hasStages)}
+      {pop("campaign", <Megaphone size={15} />, `קמפיין${hasCampaigns ? ` (${filters.campaigns.length})` : ""}`, hasCampaigns)}
+      {pop("created", <CalendarClock size={15} />, "תאריך יצירה", hasCreated)}
+      {pop("other", <CalendarClock size={15} />, hasOther ? `תאריך: ${dateFieldLabel}` : "תאריך אחר", hasOther)}
+      <button aria-pressed={filters.stuck} style={{ ...styles.filterBtn, ...(filters.stuck ? styles.filterBtnActive : {}) }} onClick={() => onChange((f) => ({ ...f, stuck: !f.stuck }))}>
+        <Clock size={15} />{stuckLabel}
       </button>
-
-      {anyActive && (
-        <button style={styles.filterClearAll} onClick={() => onChange((f) => ({ ...f, createdFrom: "", createdTo: "", dateFrom: "", dateTo: "", stages: [], campaigns: [], stuck: false }))}>
-          נקה סינון
-        </button>
-      )}
+      {active > 0 && <button style={styles.filterClearAll} onClick={clearAll}>נקה סינון</button>}
     </div>
   );
 }
 
 // ============ Pipeline ============
 const BOARD_FIT_KEY = "kappa_board_fit";
-function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragId, setDragId, isMobile, filters, onFiltersChange, onSnooze, onContacted }) {
-  const [mode, setMode] = useState("kanban"); // kanban | list
+const CLOSED_SHOWN = 5; // cards a column shows before "הצג עוד"
+const callSoon = (lead) => {
+  const d = parseDMY(lead.next_call);
+  return isInPlay(lead) && !!d && d <= addDays(startOfToday(), 7);
+};
+function Pipeline({ leads, allLeads = [], mode, setMode, onOpen, onMove, onSave, canEdit, setDragId, isMobile, filters, onFiltersChange, work }) {
   const [drag, setDrag] = useState(null); // { id, x, y, w, offX, offY, lead }
   const [overStage, setOverStage] = useState(null);
   const [expanded, setExpanded] = useState({}); // { [stageId]: true } → show all cards
-  const COLLAPSED_LIMIT = 5;
+  const board = useRef(null);
   // "Fit to screen": all seven columns share the available width (no sideways
   // scrolling) and the cards drop to their essentials. Remembered per browser.
   const [fitRaw, setFitRaw] = useState(() => { try { return localStorage.getItem(BOARD_FIT_KEY) === "1"; } catch { return false; } });
@@ -3384,67 +3884,75 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
     try { localStorage.setItem(BOARD_FIT_KEY, next ? "1" : "0"); } catch { /* per-browser convenience only */ }
     return next;
   });
-  // Every column: newest lead first (LIFO) by created_at. created_at is
-  // date-only, so leads added on the same day fall back to id order (new ids
-  // are creation timestamps, so the later one comes first). A lead with no
-  // creation date goes to the bottom of its column.
-  const sortLifo = (arr) => [...arr].sort((a, b) => {
-    const da = parseDMY(a.created_at), db = parseDMY(b.created_at);
-    if (da && db && da - db !== 0) return db - da;
-    if (da && !db) return -1;
-    if (!da && db) return 1;
-    return String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
-  });
 
-  // pointer-based drag (RTL-safe, works everywhere)
+  // Pointer-based drag (RTL-safe). While a card is held near an edge the board,
+  // and the page, scroll by themselves, so every column can be reached.
+  const pointer = useRef(null);
+  const over = useRef(null);
+  const dragging = !!drag;
   useEffect(() => {
-    if (!drag) return;
-    const onMoveEvt = (e) => {
-      const x = e.clientX, y = e.clientY;
-      setDrag((d) => (d ? { ...d, x, y } : d));
-      // find column under pointer
+    if (!dragging) return undefined;
+    let frame = 0;
+    const look = () => {
+      const { x, y } = pointer.current;
       const el = document.elementFromPoint(x, y);
       const col = el && el.closest ? el.closest("[data-stage]") : null;
-      setOverStage(col ? col.getAttribute("data-stage") : null);
+      const id = col ? col.getAttribute("data-stage") : null;
+      if (id !== over.current) { over.current = id; setOverStage(id); }
     };
-    const onUp = () => {
-      setDrag((d) => {
-        if (d && overStageRef.current && overStageRef.current !== d.lead.stage) {
-          onMove(String(d.id), overStageRef.current);
-        }
-        return null;
-      });
+    const pull = (pos, from, to) => { // how hard an edge pulls: 0 in the middle, up to 1 at the edge
+      const zone = 90;
+      if (pos < from + zone) return -Math.min(1, (from + zone - pos) / zone);
+      if (pos > to - zone) return Math.min(1, (pos - (to - zone)) / zone);
+      return 0;
+    };
+    const step = () => {
+      const p = pointer.current, b = board.current;
+      if (p && b) {
+        const r = b.getBoundingClientRect();
+        const dx = pull(p.x, Math.max(0, r.left), Math.min(window.innerWidth, r.right));
+        const dy = pull(p.y, 0, window.innerHeight);
+        if (dx) b.scrollLeft += dx * 16;
+        const page = b.closest("[data-page]");
+        if (dy && page) page.scrollTop += dy * 10;
+        if (dx || dy) look();
+      }
+      frame = requestAnimationFrame(step);
+    };
+    const onMoveEvt = (e) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      setDrag((d) => (d ? { ...d, x: e.clientX, y: e.clientY } : d));
+      look();
+    };
+    const finish = (drop) => {
+      const target = over.current;
+      over.current = null;
       setOverStage(null);
+      setDrag(null);
       document.body.style.userSelect = "";
+      if (drop && target && target !== drag.lead.stage) onMove(drag.id, target);
     };
+    const onUp = () => finish(true);
+    const onKey = (e) => { if (e.key === "Escape") finish(false); };
     window.addEventListener("pointermove", onMoveEvt);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("keydown", onKey);
+    frame = requestAnimationFrame(step);
     return () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener("pointermove", onMoveEvt);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("keydown", onKey);
     };
-  }, [drag, onMove]);
-
-  // keep latest overStage in a ref for the pointerup handler
-  const overStageRef = React.useRef(null);
-  useEffect(() => { overStageRef.current = overStage; }, [overStage]);
+  }, [dragging]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startDrag = (e, lead) => {
-    // Never drag on touch input or narrow screens — moving stages there
-    // is done via the in-lead stage buttons / stage <select>, so an
-    // accidental swipe can't relocate a lead.
-    if (isMobile || (e.pointerType && e.pointerType === "touch")) return;
-    if (e.button != null && e.button !== 0) return; // left only
-    const target = e.currentTarget || e.target;
-    const rect = target && target.getBoundingClientRect ? target.getBoundingClientRect() : { width: 240, left: e.clientX - 120, top: e.clientY - 20 };
+    const rect = e.currentTarget.getBoundingClientRect();
     document.body.style.userSelect = "none";
-    setDrag({
-      id: lead.id, lead,
-      x: e.clientX, y: e.clientY,
-      w: rect.width,
-      offX: e.clientX - rect.left,
-      offY: e.clientY - rect.top,
-    });
+    pointer.current = { x: e.clientX, y: e.clientY };
+    setDrag({ id: lead.id, lead, x: e.clientX, y: e.clientY, w: rect.width, offX: e.clientX - rect.left, offY: e.clientY - rect.top });
   };
 
   return (
@@ -3453,24 +3961,24 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
         <div style={styles.pipeHeadMain}>
           <div>
             <h1 style={styles.pageTitle}>לידים</h1>
-            <p style={styles.pageSub}>{isMobile ? "הקש על ליד לפתיחה ושינוי שלב" : (mode === "kanban" ? "גרור כרטיס בין שלבים כדי לעדכן סטטוס" : "לחץ על כותרת עמודה כדי למיין")}</p>
+            {!isMobile && <p style={{ ...styles.pageSub, marginBottom: 0 }}>{mode === "kanban" ? (canEdit ? "גוררים כרטיס לעמודה אחרת כדי לשנות שלב" : "לחיצה על כרטיס פותחת את הליד") : "לחיצה על כותרת עמודה ממיינת לפיה"}</p>}
           </div>
           <PipelineFilterBar filters={filters} onChange={onFiltersChange} isMobile={isMobile} allLeads={allLeads} />
         </div>
         <div style={styles.pipeHeadTools}>
           {mode === "kanban" && !isMobile && (
             <button onClick={toggleFit} style={{ ...styles.fitBtn, ...(fit ? styles.fitBtnActive : {}) }}
-              title={fit ? "חזרה לעמודות ברוחב מלא" : "הקטן את כל הקבוצות כך שכולן ייראו במסך בלי גלילה לצדדים"}
+              title={fit ? "חזרה לעמודות ברוחב מלא" : "הקטן את העמודות כך שכל השלבים ייראו במסך בלי גלילה לצדדים"}
               aria-pressed={fit}>
               {fit ? <Maximize2 size={15} /> : <Minimize2 size={15} />}
-              {fit ? "תצוגה רגילה" : "כל הקבוצות במסך"}
+              {fit ? "תצוגה רגילה" : "כל השלבים במסך"}
             </button>
           )}
           <div style={styles.viewToggle}>
-            <button onClick={() => setMode("kanban")} style={{ ...styles.toggleBtn, ...(mode === "kanban" ? styles.toggleActive : {}) }}>
+            <button onClick={() => setMode("kanban")} aria-pressed={mode === "kanban"} style={{ ...styles.toggleBtn, ...(mode === "kanban" ? styles.toggleActive : {}) }}>
               <LayoutGrid size={16} /> לוח
             </button>
-            <button onClick={() => setMode("list")} style={{ ...styles.toggleBtn, ...(mode === "list" ? styles.toggleActive : {}) }}>
+            <button onClick={() => setMode("list")} aria-pressed={mode === "list"} style={{ ...styles.toggleBtn, ...(mode === "list" ? styles.toggleActive : {}) }}>
               <List size={16} /> רשימה
             </button>
           </div>
@@ -3478,18 +3986,19 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
       </div>
 
       {mode === "kanban" ? (
-        <div style={{ ...styles.board, ...(fit ? styles.boardFit : {}) }}>
+        <div ref={board} style={{ ...styles.board, ...(fit ? styles.boardFit : {}) }}>
           {STAGES.map((stage) => {
-            const inStage = leads.filter((l) => l.stage === stage.id);
-            const all = sortLifo(inStage);
+            const all = newestFirst(leads.filter((l) => l.stage === stage.id));
             const sum = all.reduce((s, l) => s + (Number(l.amount) || 0), 0);
             const isOpen = !!expanded[stage.id];
-            const items = isOpen ? all : all.slice(0, COLLAPSED_LIMIT);
+            // The newest lead always comes first. An older one with a call in the
+            // coming week (or overdue) keeps its place but is never folded away.
+            const items = isOpen ? all : all.filter((l, i) => i < CLOSED_SHOWN || callSoon(l));
             const hidden = all.length - items.length;
             const isOver = overStage === stage.id && drag;
             return (
               <div key={stage.id} className="col" data-stage={stage.id}
-                style={{ ...styles.col, ...(fit ? styles.colFit : {}), background: isOver ? stage.soft : (stage.muted ? "#F3F5F8" : "#EFF2F6"), opacity: stage.muted && !isOver ? 0.78 : 1, outline: isOver ? `2px dashed ${stage.color}` : "none" }}>
+                style={{ ...styles.col, ...(fit ? styles.colFit : {}), background: isOver ? stage.soft : (stage.muted ? "#F3F5F8" : "#EFF2F6"), outline: isOver ? `2px dashed ${stage.color}` : "none" }}>
                 <div style={{ ...styles.colHead, ...(fit ? styles.colHeadFit : {}) }}>
                   <span style={{ ...styles.colDot, background: stage.color, flexShrink: 0 }} />
                   <span style={{ ...styles.colTitle, ...(fit ? styles.colTitleFit : {}) }} title={stage.label}>{stage.label}</span>
@@ -3498,15 +4007,11 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
                 {sum > 0 && <div style={{ ...styles.colSum, ...(fit ? styles.colSumFit : {}) }}>{fmtMoney(sum)}</div>}
                 <div style={styles.colBody}>
                   {items.map((l) => (
-                    <LeadCard key={l.id} lead={l} stage={stage} compact={fit}
-                      onClick={() => onOpen(l)}
-                      onPointerDown={(e) => startDrag(e, l)}
-                      dragging={drag && drag.id === l.id}
-                      isMobile={isMobile}
-                      onSnooze={onSnooze} onContacted={onContacted} />
+                    <LeadCard key={l.id} lead={l} stage={stage} compact={fit} canDrag={canEdit && !isMobile} canEdit={canEdit}
+                      onClick={() => onOpen(l)} onDragStart={(e) => startDrag(e, l)} dragging={!!drag && drag.id === l.id} work={work} />
                   ))}
-                  {all.length === 0 && <div style={styles.emptyCol}>גרור לכאן</div>}
-                  {(hidden > 0 || isOpen) && all.length > COLLAPSED_LIMIT && (
+                  {all.length === 0 && <div style={styles.emptyCol}>{canEdit && !isMobile ? "גרור לכאן" : "אין לידים"}</div>}
+                  {(hidden > 0 || (isOpen && all.length > CLOSED_SHOWN)) && (
                     <button style={styles.expandBtn} onClick={() => setExpanded((p) => ({ ...p, [stage.id]: !isOpen }))}>
                       {isOpen ? "הצג פחות ▲" : `הצג עוד ${hidden} ▼`}
                     </button>
@@ -3517,7 +4022,7 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
           })}
         </div>
       ) : (
-        <ListView leads={leads} onOpen={onOpen} onMove={onMove} onSave={onSave} canEdit={canEdit} isMobile={isMobile} onSnooze={onSnooze} onContacted={onContacted} />
+        <ListView leads={leads} onOpen={onOpen} onMove={onMove} onSave={onSave} canEdit={canEdit} isMobile={isMobile} work={work} stagesPicked={filters.stages} />
       )}
 
       {drag && (
@@ -3528,7 +4033,7 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
         }}>
           <div style={{ ...styles.leadCard, borderRightColor: stageOf(drag.lead.stage).color, background: "#fff" }}>
             <div style={styles.leadCardTop}>
-              <div style={{ ...styles.avatarSm, background: stageOf(drag.lead.stage).soft, color: stageOf(drag.lead.stage).color }}>{initials(drag.lead.name)}</div>
+              <div style={{ ...styles.avatarSm, background: stageOf(drag.lead.stage).soft, color: stageOf(drag.lead.stage).text }}>{initials(drag.lead.name)}</div>
               <span style={styles.leadName}>{drag.lead.name}</span>
             </div>
           </div>
@@ -3538,11 +4043,13 @@ function Pipeline({ leads, allLeads = [], onOpen, onMove, onSave, canEdit, dragI
   );
 }
 
-// A flat, sortable table of every lead in the current filter. Unlike the board
-// it is NOT grouped by stage — it exists to answer "who owes me a call", "who
-// is the biggest", "who went quiet", which grouping by stage hides.
-function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, onContacted }) {
+// Every lead in the current filter, not grouped by stage: who is owed a call,
+// who is the biggest, who went quiet. Leads still in play come first; closed
+// and lost ones wait folded at the end, unless they were asked for by filter.
+function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, work, stagesPicked }) {
   const [sort, setSort] = useState({ key: "next_call", dir: "asc" });
+  const asked = stagesPicked.some((s) => OUT_OF_PLAY_STAGES.includes(s));
+  const [openDone, setOpenDone] = useState(false);
   const cols = [
     { key: "name", label: "שם" },
     { key: "stage", label: "שלב" },
@@ -3557,33 +4064,114 @@ function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, 
     if (k === "age") { const d = daysInStage(l); return d == null ? -1 : d; }
     if (k === "stage") return STAGES.findIndex((st) => st.id === l.stage);
     if (k === "next_call" || k === "last_contact") {
-      const d = parseDMY(l[k]);
+      const d = k === "next_call" && !isInPlay(l) ? null : parseDMY(l[k]);
       return d ? d.getTime() : Infinity; // undated rows sink to the bottom
     }
     return String(l[k] || "");
   };
-  const sorted = useMemo(() => {
+  const order = (list) => {
     const dir = sort.dir === "asc" ? 1 : -1;
-    return [...leads].sort((a, b) => {
+    return newestFirst(list).sort((a, b) => {
       const va = valueOf(a, sort.key), vb = valueOf(b, sort.key);
       if (va === vb) return 0;
+      if (va === Infinity) return 1;
+      if (vb === Infinity) return -1;
       if (typeof va === "string") return va.localeCompare(vb, "he") * dir;
       return (va < vb ? -1 : 1) * dir;
     });
-  }, [leads, sort]);
+  };
   const toggle = (k) => setSort((p) => (p.key === k
     ? { key: k, dir: p.dir === "asc" ? "desc" : "asc" }
     : { key: k, dir: (k === "amount" || k === "age") ? "desc" : "asc" }));
-
   if (!leads.length) return <div style={styles.lTableEmpty}>אין לידים שתואמים לסינון.</div>;
 
+  const live = order(leads.filter(isInPlay)), done = order(leads.filter((l) => !isInPlay(l)));
+  const showDone = asked || openDone || !live.length;
+  const doneBar = done.length > 0 && !asked && live.length > 0 && (
+    <button style={styles.doneBar} onClick={() => setOpenDone((v) => !v)} aria-expanded={showDone}>
+      <ChevronDown size={17} style={{ transform: showDone ? "none" : "rotate(90deg)", transition: "transform .15s" }} /> סגרו או לא ממשיכים ({done.length})
+    </button>
+  );
+  const call = (l) => (isInPlay(l) ? l.next_call || "" : "");
+
+  if (isMobile) {
+    const line = (l) => {
+      const st = stageOf(l.stage), d = parseDMY(call(l));
+      return (
+        <div key={l.id} style={styles.mRow}>
+          <button style={styles.mRowMain} onClick={() => onOpen(l)}>
+            <span style={styles.mRowName}>{l.name}</span>
+            <span style={styles.mRowMeta}>
+              <StageChip stage={st} />
+              {d && <span style={{ color: isCallDue(l) ? "#B42318" : KAPPA.sub, fontWeight: isCallDue(l) ? 700 : 500 }}>{whenText(dayDiff(d, startOfToday()))}</span>}
+              {Number(l.amount) > 0 && <span>{fmtMoney(l.amount)}</span>}
+            </span>
+          </button>
+          <ContactButtons phone={l.phone} icons />
+        </div>
+      );
+    };
+    return (
+      <div style={styles.mList}>
+        {live.map(line)}
+        {doneBar}
+        {showDone && done.map(line)}
+      </div>
+    );
+  }
+
+  const row = (l) => {
+    const st = stageOf(l.stage), due = isCallDue(l), age = daysInStage(l), stuck = isStuck(l), inPlay = isInPlay(l);
+    return (
+      <tr key={l.id} className="table-row" style={styles.lTr} onClick={() => onOpen(l)}>
+        <td style={styles.lTd}>
+          <div style={styles.lTdName}>
+            <div style={{ ...styles.avatarSm, background: st.soft, color: st.text }}>{initials(l.name)}</div>
+            <span style={styles.leadName}>{l.name}</span>
+          </div>
+        </td>
+        <td style={styles.lTd} onClick={(e) => e.stopPropagation()}>
+          {canEdit ? (
+            <select value={l.stage} onChange={(e) => onMove(l.id, e.target.value)} style={{ ...styles.stageSelect, color: st.text }} aria-label={`שלב עבור ${l.name}`}>
+              {STAGES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
+            </select>
+          ) : <StageChip stage={st} />}
+        </td>
+        <td style={{ ...styles.lTd, color: KAPPA.sub }}>
+          {l.campaign || "—"}
+          {referrerOf(l) && <span style={styles.lReferrer}> · {referrerOf(l)}</span>}
+        </td>
+        <td style={{ ...styles.lTd, fontWeight: 700, direction: "ltr", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(l.amount)}</td>
+        <td style={{ ...styles.lTd, color: due ? "#B42318" : KAPPA.graphite, fontWeight: due ? 700 : 500 }} onClick={(e) => e.stopPropagation()}>
+          {!inPlay ? "—" : canEdit
+            ? <InlineDate value={l.next_call || ""} onCommit={(v) => onSave(l.id, { next_call: v })} />
+            : (l.next_call || "—")}
+        </td>
+        <td style={{ ...styles.lTd, color: KAPPA.sub }} onClick={(e) => e.stopPropagation()}>
+          {canEdit
+            ? <InlineDate value={l.last_contact || ""} onCommit={(v) => onSave(l.id, { last_contact: v })} />
+            : (l.last_contact || "—")}
+        </td>
+        <td style={styles.lTd}>
+          {age == null ? "—" : <span style={{ ...styles.ageTag, ...(stuck ? styles.ageTagStuck : {}) }}>{age}</span>}
+        </td>
+        <td style={styles.lTd} onClick={(e) => e.stopPropagation()}>
+          <div style={styles.quickRow}>
+            <ContactButtons phone={l.phone} icons />
+            {canEdit && inPlay && <button style={styles.iconAct} onClick={() => work.onSummary(l)} title="סיכום שיחה" aria-label="סיכום שיחה"><Pencil size={15} /></button>}
+            {canEdit && inPlay && <button style={styles.iconAct} onClick={() => work.onSnoozeCall(l)} title="דחה את השיחה ביום" aria-label="דחה יום"><CalendarClock size={15} /></button>}
+          </div>
+        </td>
+      </tr>
+    );
+  };
   return (
     <div style={styles.lTableWrap}>
       <table style={styles.lTable}>
         <thead>
           <tr>
             {cols.map((c) => (
-              <th key={c.key} style={styles.lTh} scope="col">
+              <th key={c.key} style={styles.lTh} scope="col" aria-sort={sort.key === c.key ? (sort.dir === "asc" ? "ascending" : "descending") : undefined}>
                 <button style={styles.lThBtn} onClick={() => toggle(c.key)} aria-label={`מיין לפי ${c.label}`}>
                   {c.label}<span style={styles.lThArrow}>{sort.key === c.key ? (sort.dir === "asc" ? "▲" : "▼") : ""}</span>
                 </button>
@@ -3593,133 +4181,67 @@ function ListView({ leads, onOpen, onMove, onSave, canEdit, isMobile, onSnooze, 
           </tr>
         </thead>
         <tbody>
-          {sorted.map((l) => {
-            const st = stageOf(l.stage);
-            const due = isCallDue(l);
-            const age = daysInStage(l);
-            const stuck = isStuck(l);
-            return (
-              <tr key={l.id} className="table-row" style={styles.lTr} onClick={() => onOpen(l)}>
-                <td style={styles.lTd}>
-                  <div style={styles.lTdName}>
-                    <div style={{ ...styles.avatarSm, background: st.soft, color: st.color }}>{initials(l.name)}</div>
-                    <span style={styles.leadName}>{l.name}</span>
-                  </div>
-                </td>
-                <td style={styles.lTd} onClick={(e) => e.stopPropagation()}>
-                  <select value={l.stage} onChange={(e) => onMove(l.id, e.target.value)} style={{ ...styles.stageSelect, color: st.color }} aria-label={`שלב עבור ${l.name}`}>
-                    {STAGES.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
-                  </select>
-                </td>
-                <td style={{ ...styles.lTd, color: "#8695A8" }}>
-                  {l.campaign || "—"}
-                  {String(l.campaign || "").trim() === REFERRAL_CAMPAIGN && String(l.referrer || "").trim() && (
-                    <span style={styles.lReferrer}> · {String(l.referrer).trim()}</span>
-                  )}
-                </td>
-                <td style={{ ...styles.lTd, fontWeight: 700, direction: "ltr", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>{fmtMoney(l.amount)}</td>
-                <td style={{ ...styles.lTd, color: due ? "#EF4444" : KAPPA.graphite, fontWeight: due ? 700 : 500 }}>
-                  {canEdit && onSave
-                    ? <InlineDate value={l.next_call || ""} onCommit={(v) => onSave({ ...l, next_call: v })} />
-                    : (l.next_call || "—")}
-                </td>
-                <td style={{ ...styles.lTd, color: "#8695A8" }}>
-                  {canEdit && onSave
-                    ? <InlineDate value={l.last_contact || ""} onCommit={(v) => onSave({ ...l, last_contact: v })} />
-                    : (l.last_contact || "—")}
-                </td>
-                <td style={styles.lTd}>
-                  {age == null ? "—" : <span style={{ ...styles.ageTag, ...(stuck ? styles.ageTagStuck : {}) }}>{age}</span>}
-                </td>
-                <td style={styles.lTd} onClick={(e) => e.stopPropagation()}>
-                  <div style={styles.quickRow}>
-                    <button style={styles.quickBtn} onClick={() => onContacted(l)} title="סמן ששוחחנו היום">שוחחנו היום</button>
-                    <button style={styles.quickBtn} onClick={() => onSnooze(l, 1)} title="דחה את השיחה ביום">דחה יום</button>
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
+          {live.map(row)}
+          {doneBar && <tr><td colSpan={cols.length + 1} style={{ padding: 0 }}>{doneBar}</td></tr>}
+          {showDone && done.map(row)}
         </tbody>
       </table>
     </div>
   );
 }
 
-function LeadCard({ lead, stage, onClick, onPointerDown, dragging, isMobile, onSnooze, onContacted, compact }) {
-  const inPlay = isInPlay(lead);
-  const due = isCallDue(lead);
-  const age = daysInStage(lead);
-  const stuck = isStuck(lead);
-  const startRef = React.useRef(null);
-  const movedRef = React.useRef(false);
-
-  const handleDown = (e) => {
-    startRef.current = { x: e.clientX, y: e.clientY };
-    movedRef.current = false;
-    // begin tracking; actual drag starts after small movement threshold
+function LeadCard({ lead, stage, onClick, onDragStart, dragging, canDrag, canEdit, compact, work }) {
+  const inPlay = isInPlay(lead), due = isCallDue(lead), age = daysInStage(lead), stuck = isStuck(lead);
+  const start = useRef(null), moved = useRef(false);
+  // A mouse press that travels a little becomes a drag. A finger never drags:
+  // it scrolls, and the stage is changed inside the lead.
+  const onDown = (e) => {
+    moved.current = false;
+    if (!canDrag || e.pointerType === "touch" || (e.button != null && e.button !== 0)) return;
+    start.current = { x: e.clientX, y: e.clientY };
+    const held = { currentTarget: e.currentTarget, clientX: e.clientX, clientY: e.clientY };
     const onMove = (ev) => {
-      if (!startRef.current) return;
-      const dx = Math.abs(ev.clientX - startRef.current.x);
-      const dy = Math.abs(ev.clientY - startRef.current.y);
-      if (dx > 5 || dy > 5) {
-        movedRef.current = true;
-        window.removeEventListener("pointermove", onMove);
-        onPointerDown(e); // hand off to Pipeline's drag
-      }
+      if (Math.abs(ev.clientX - held.clientX) > 5 || Math.abs(ev.clientY - held.clientY) > 5) { moved.current = true; stop(); onDragStart(held); }
     };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      startRef.current = null;
-    };
+    const stop = () => { window.removeEventListener("pointermove", onMove); window.removeEventListener("pointerup", stop); start.current = null; };
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", stop);
   };
-
-  const handleClick = () => { if (!movedRef.current) onClick(); };
-
+  const actions = (
+    <>
+      <ContactButtons phone={lead.phone} icons stop />
+      {canEdit && inPlay && <button style={styles.iconAct} title="סיכום שיחה" aria-label="סיכום שיחה" onClick={(e) => { e.stopPropagation(); work.onSummary(lead); }}><Pencil size={15} /></button>}
+      {canEdit && inPlay && <button style={styles.iconAct} title="דחה את השיחה ביום" aria-label="דחה יום" onClick={(e) => { e.stopPropagation(); work.onSnoozeCall(lead); }}><CalendarClock size={15} /></button>}
+    </>
+  );
   return (
-    <div className="lead-card" onPointerDown={isMobile ? undefined : handleDown} onClick={isMobile ? onClick : handleClick}
+    <div className="lead-card" onPointerDown={onDown} onClick={() => { if (!moved.current) onClick(); }}
+      role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) onClick(); }}
       title={compact ? lead.name : undefined}
-      style={{ ...styles.leadCard, ...(compact ? styles.leadCardFit : {}), opacity: dragging ? 0.35 : 1, borderRightColor: stage.color, touchAction: isMobile ? "auto" : "none" }}>
+      style={{ ...styles.leadCard, ...(compact ? styles.leadCardFit : {}), opacity: dragging ? 0.35 : 1, borderRightColor: stage.color }}>
       <div style={{ ...styles.leadCardTop, ...(compact ? styles.leadCardTopFit : {}) }}>
-        {!compact && <div style={{ ...styles.avatarSm, background: stage.soft, color: stage.color }}>{initials(lead.name)}</div>}
+        {!compact && <div style={{ ...styles.avatarSm, background: stage.soft, color: stage.text }}>{initials(lead.name)}</div>}
         <span style={{ ...styles.leadName, ...(compact ? styles.leadNameFit : {}) }}>{lead.name}</span>
       </div>
       {!compact && lead.summary && <p style={styles.leadSummary}>{lastNote(lead.summary)}</p>}
       <div style={{ ...styles.leadTags, ...(compact ? styles.leadTagsFit : {}) }}>
-        {Number(lead.amount) > 0 && <span style={styles.leadTag}><DollarSign size={11} />{Math.round(Number(lead.amount) / 1000)}K</span>}
+        {Number(lead.amount) > 0 && <span style={styles.leadTag} dir="ltr">${Math.round(Number(lead.amount) / 1000)}K</span>}
         {!compact && lead.track && <span style={styles.leadTag}>{lead.track}</span>}
-        {lead.stage === "lost" && lead.lost_reason && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{lead.lost_reason}</span>}
-        {stuck && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{compact ? `${age} ימ׳` : `${age} ימים בשלב`}</span>}
-        {lead.stage === "future" && !parseDMY(lead.next_call) && <span style={{ ...styles.leadTag, background: "#FEF2F2", color: "#B91C1C" }}>{compact ? "אין מועד" : "חסר מועד פולו-אפ"}</span>}
+        {lead.stage === "lost" && lead.lost_reason && <span style={{ ...styles.leadTag, ...styles.leadTagBad }}>{lead.lost_reason}</span>}
+        {stuck && <span style={{ ...styles.leadTag, ...styles.leadTagBad }}>{compact ? `${age} ימ׳` : `${age} ימים בשלב`}</span>}
+        {lead.stage === "future" && !parseDMY(lead.next_call) && <span style={{ ...styles.leadTag, ...styles.leadTagBad }}>{compact ? "אין מועד" : "אין מועד לשיחה הבאה"}</span>}
       </div>
       <div style={{ ...styles.leadFoot, ...(compact ? styles.leadFootFit : {}) }}>
-        <span style={{ ...styles.leadCampaign, ...(compact ? styles.ellipsis : {}) }}>{lead.campaign}</span>
+        <span style={{ ...styles.leadCampaign, ...styles.ellipsis }}>{lead.campaign}</span>
         {inPlay && lead.next_call && (
-          <span style={{ ...styles.leadCall, color: due ? "#EF4444" : "#94A3B8" }}>
-            <Clock size={11} /> {lead.next_call}
+          <span style={{ ...styles.leadCall, color: due ? "#B42318" : KAPPA.sub }} title="השיחה הבאה">
+            <Clock size={13} /> {lead.next_call}
           </span>
         )}
       </div>
-      {compact ? (
-        // Narrow cards: the two quick actions become small icons floating in the
-        // card's corner on hover, so they don't reserve an empty strip.
-        <div className="card-quick" style={styles.quickFloat} onPointerDown={(e) => e.stopPropagation()}>
-          <button style={styles.quickIconBtn} title="שוחחנו היום" aria-label="שוחחנו היום"
-            onClick={(e) => { e.stopPropagation(); onContacted && onContacted(lead); }}><Phone size={13} /></button>
-          {inPlay && (
-            <button style={styles.quickIconBtn} title="דחה שיחה ביום" aria-label="דחה יום"
-              onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}><CalendarClock size={13} /></button>
-          )}
-        </div>
-      ) : (
-        <div className="card-quick" style={{ ...styles.quickRow, ...(isMobile ? { opacity: 1 } : {}) }} onPointerDown={(e) => e.stopPropagation()}>
-          <button style={styles.quickBtn} onClick={(e) => { e.stopPropagation(); onContacted && onContacted(lead); }}>שוחחנו היום</button>
-          {inPlay && <button style={styles.quickBtn} onClick={(e) => { e.stopPropagation(); onSnooze && onSnooze(lead, 1); }}>דחה יום</button>}
-        </div>
-      )}
+      {compact
+        ? <div className="card-quick" style={styles.quickFloat} onPointerDown={(e) => e.stopPropagation()}>{actions}</div>
+        : <div style={styles.cardActs} onPointerDown={(e) => e.stopPropagation()}>{actions}</div>}
     </div>
   );
 }
@@ -3805,43 +4327,18 @@ function UsersAdmin({ session, flash, leads }) {
   return (
     <div>
       <h1 style={styles.pageTitle}>משתמשים</h1>
-      <p style={styles.pageSub}>מי מורשה להשתמש במערכת, באיזה תפקיד, ומי אחראי על מה</p>
-
-      {state === "error" && (
-        <div style={styles.dupBox}>
-          <AlertCircle size={15} />
-          <div>
-            <strong>ניהול המשתמשים עוד לא מחובר לשרת.</strong>
-            <div style={styles.dupRow}>
-              עד שיוגדרו ה-webhooks <code>crm/users</code> ו-<code>crm/user/save</code>, כל מי שמתחבר
-              עם כתובת {"@" + ALLOWED_DOMAIN} מקבל גישה מלאה.
-            </div>
-          </div>
-        </div>
-      )}
-      {state === "empty" && (
-        <div style={styles.dupBox}>
-          <AlertCircle size={15} />
-          <div>
-            <strong>הרשימה ריקה.</strong>
-            <div style={styles.dupRow}>
-              כל עוד אין אף משתמש מוגדר, כל מי שמתחבר מקבל גישה מלאה. הוסיפו את עצמכם
-              כמנהל ראשון כדי להתחיל לאכוף תפקידים.
-            </div>
-          </div>
-        </div>
-      )}
+      <p style={styles.pageSub}>מי נכנס למערכת, באיזה תפקיד, ועל מה הוא אחראי</p>
 
       <div style={styles.kpiRow} className="kpi-row">
         <Kpi icon={<Users size={20} />} tint={KAPPA.teal} label="משתמשים פעילים" value={rows.filter((u) => u.active).length} />
         <Kpi icon={<UserCog size={20} />} tint="#6366F1" label="מנהלים" value={rows.filter((u) => u.active && u.role === "admin").length} />
-        <Kpi icon={<AlertCircle size={20} />} tint="#F59E0B" label="לידים בלי בעלים" value={unassigned} />
+        <Kpi icon={<AlertCircle size={20} />} tint="#F59E0B" label="לידים בלי אחראי" value={unassigned} />
       </div>
 
       <div style={styles.card}>
         <div style={styles.cardHead}>
           <h3 style={styles.cardTitle}>הוספת משתמש</h3>
-          <span style={styles.cardHint}>רק כתובות {"@" + ALLOWED_DOMAIN} — ההתחברות עצמה נעשית דרך Google</span>
+          <span style={styles.cardHint}>רק כתובות <bdi dir="ltr">{"@" + ALLOWED_DOMAIN}</bdi>. הכניסה עצמה נעשית דרך Google</span>
         </div>
         <div style={styles.userAddGrid} className="user-add-grid">
           <Field label="אימייל">
@@ -3875,7 +4372,7 @@ function UsersAdmin({ session, flash, leads }) {
         <div style={styles.cardHead}><h3 style={styles.cardTitle}>הצוות</h3></div>
         {state === "loading" && <div style={styles.centerState}><RefreshCw size={26} className="spin" color={KAPPA.teal} /></div>}
         {rows.length === 0 && state !== "loading" && (
-          <div style={{ padding: "16px 4px", color: "#64748B", fontSize: 14 }}>עדיין אין משתמשים מוגדרים.</div>
+          <div style={{ padding: "16px 4px", color: KAPPA.sub, fontSize: 14 }}>עדיין אין משתמשים מוגדרים.</div>
         )}
         {rows.length > 0 && (
           <div style={{ overflowX: "auto" }}>
@@ -3886,7 +4383,7 @@ function UsersAdmin({ session, flash, leads }) {
                   <th style={styles.thCenter}>תפקיד</th>
                   <th style={styles.thCenter}>לידים</th>
                   <th style={styles.thCenter}>משימות פתוחות</th>
-                  <th style={styles.thCenter}>סטטוס</th>
+                  <th style={styles.thCenter}>גישה</th>
                   <th style={styles.thCenter}>פעולות</th>
                 </tr>
               </thead>
@@ -3926,7 +4423,7 @@ function UsersAdmin({ session, flash, leads }) {
                       <td style={styles.tdCenter}>
                         <select style={{ ...styles.input, maxWidth: 130 }} value={u.role}
                           disabled={busy === u.email || lastAdmin}
-                          title={lastAdmin ? "זה המנהל האחרון — הוסיפו מנהל נוסף לפני שינוי" : ""}
+                          title={lastAdmin ? "זה המנהל האחרון. הוסיפו מנהל נוסף לפני שינוי" : ""}
                           onChange={(e) => patch(u, { role: e.target.value })}
                           aria-label={`תפקיד עבור ${u.email}`}>
                           {ROLES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
@@ -3947,23 +4444,23 @@ function UsersAdmin({ session, flash, leads }) {
                           <button
                             style={{ ...styles.campToggleBtn, opacity: (busy === u.email || lastAdmin) ? 0.5 : 1,
                               background: u.active ? "#F1F5F9" : KAPPA.tealSoft,
-                              color: u.active ? "#64748B" : KAPPA.tealDark,
+                              color: u.active ? KAPPA.sub : KAPPA.tealDark,
                               borderColor: u.active ? "#E2E8F0" : `${KAPPA.teal}55`,
                               cursor: (busy === u.email || lastAdmin) ? "not-allowed" : "pointer" }}
                             disabled={busy === u.email || lastAdmin}
-                            title={lastAdmin ? "אי אפשר להשבית את המנהל האחרון" : (stat.leads ? `למשתמש הזה ${stat.leads} לידים — שקלו להעביר אותם קודם` : "")}
+                            title={lastAdmin ? "אי אפשר להשבית את המנהל האחרון" : (stat.leads ? `רשומים עליו ${countOf(stat.leads, "ליד אחד", "לידים")}. כדאי להעביר קודם` : "")}
                             onClick={() => patch(u, { active: !u.active })}>
                             <Power size={14} /> {busy === u.email ? "…" : (u.active ? "השבת" : "הפעל")}
                           </button>
                           <button
                             style={{ ...styles.campToggleBtn,
                               opacity: (busy === u.email || lastAdmin || isMe) ? 0.5 : 1,
-                              background: confirmDel === u.email ? "#EF4444" : "#FEF2F2",
+                              background: confirmDel === u.email ? "#B91C1C" : "#FEF2F2",
                               color: confirmDel === u.email ? "#fff" : "#B91C1C",
-                              borderColor: confirmDel === u.email ? "#EF4444" : "#FECACA",
+                              borderColor: confirmDel === u.email ? "#B91C1C" : "#FECACA",
                               cursor: (busy === u.email || lastAdmin || isMe) ? "not-allowed" : "pointer" }}
                             disabled={busy === u.email || lastAdmin || isMe}
-                            title={isMe ? "אי אפשר למחוק את עצמך" : (lastAdmin ? "אי אפשר למחוק את המנהל האחרון" : (stat.leads ? `למשתמש הזה ${stat.leads} לידים — העבירו אותם קודם` : ""))}
+                            title={isMe ? "אי אפשר למחוק את עצמך" : (lastAdmin ? "אי אפשר למחוק את המנהל האחרון" : (stat.leads ? `רשומים עליו ${countOf(stat.leads, "ליד אחד", "לידים")}. כדאי להעביר קודם` : ""))}
                             onClick={() => removeRow(u)}
                             onBlur={() => setConfirmDel((v) => (v === u.email ? "" : v))}>
                             <Trash2 size={14} /> {confirmDel === u.email ? "בטוח? לחץ שוב" : "מחק"}
@@ -3978,12 +4475,10 @@ function UsersAdmin({ session, flash, leads }) {
           </div>
         )}
         <p style={styles.costHint}>
-          השבתת משתמש חוסמת אותו מכניסה ומורידה אותו מרשימת הבעלים, אבל משאירה את
-          הלידים והמשימות שכבר משויכים אליו — כדי שלא ייעלמו. העבירו אותם קודם למי שימשיך לטפל.
-          מחיקה מסירה את השורה לגמרי ולכן מבקשת אישור בלחיצה שנייה; אי אפשר למחוק את עצמך
-          או את המנהל האחרון. לחיצה על שם משתמש מאפשרת לערוך אותו — כתובת המייל היא המזהה
-          ולכן אינה ניתנת לשינוי, ולהחלפתה צריך למחוק ולהוסיף מחדש.
-          אילו התראות כל משתמש מקבל נקבע במסך התראות, בלשונית הרשאות צוות.
+          משתמש מושבת לא יכול להיכנס, ולא מוצע כאחראי על לידים. הלידים והמשימות שכבר רשומים
+          עליו נשארים, וכדאי להעביר אותם קודם למי שימשיך לטפל. מחיקה מסירה את המשתמש לגמרי.
+          כתובת המייל היא המזהה, ולהחלפתה צריך למחוק ולהוסיף מחדש. אילו התראות כל אחד מקבל
+          נקבע במסך ההתראות, בלשונית "הרשאות צוות".
           <br />
           {ROLES.map((r) => `${r.label}: ${r.hint}`).join(" · ")}
         </p>
@@ -4003,143 +4498,108 @@ function TaskCheck({ done, onToggle, compact }) {
   const { canEdit } = useUsers();
   return (
     <button
-      className={`task-check${done ? " is-done" : ""}`}
+      type="button" className={`task-check${done ? " is-done" : ""}`}
       style={{ ...styles.taskCheckBtn, ...(compact ? styles.taskCheckBtnCompact : {}), ...(done ? styles.taskCheckBtnDone : {}), cursor: canEdit ? "pointer" : "not-allowed" }}
       onClick={() => canEdit && onToggle()} disabled={!canEdit}
-      role="checkbox" aria-checked={done}
+      role="checkbox" aria-checked={done} aria-label={done ? "בוצע" : "סמן כבוצע"}
       title={done ? "לחץ כדי להחזיר את המשימה לפתוחה" : "לחץ כדי לסמן שהמשימה בוצעה"}>
       <span className="task-check-box" style={{ ...styles.taskCheckBox, ...(done ? styles.taskCheckBoxDone : {}) }}>
         {done && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>}
       </span>
-      <span className="task-check-label" style={{ ...styles.taskCheckLabel, color: done ? "#059669" : KAPPA.graphite }}>
-        {done ? "בוצע" : "סמן כבוצע"}
-      </span>
+      {!compact && (
+        <span className="task-check-label" style={{ ...styles.taskCheckLabel, color: done ? "#047857" : KAPPA.graphite }}>
+          {done ? "בוצע" : "סמן כבוצע"}
+        </span>
+      )}
     </button>
   );
 }
 
-function TasksBoard({ leads, session, onOpen, onToggle, onSnooze, flash }) {
+// Every open task across every lead: what slipped, what's for today, what's next.
+function TasksBoard({ leads, session, work, flash, isMobile }) {
+  const { scope, pick, who } = useScope(leads, session);
   const { label: typeLabel } = useTaskTypes();
-  const { rows: userRows } = useUsers();
-  const me = (session && session.email) || "";
-  const [scope, setScope] = useState("mine"); // mine | all
+  const { rows: userRows, canEdit } = useUsers();
   const [showDone, setShowDone] = useState(false);
-
-  const rows = useMemo(() => {
-    const out = [];
-    leads.forEach((lead) => {
-      parseTasks(lead).forEach((t) => {
-        if (!showDone && t.done) return;
-        if (!t.done && t.type === CALL_TYPE && !isInPlay(lead)) return;
-        if (scope === "mine" && String(t.owner || lead.owner || "") !== me) return;
-        out.push({ lead, task: t, due: parseDMY(t.due) });
-      });
-    });
-    return out.sort((a, b) => {
-      if (a.task.done !== b.task.done) return a.task.done ? 1 : -1;
-      const da = a.due ? a.due.getTime() : Infinity, db = b.due ? b.due.getTime() : Infinity;
-      return da - db;
-    });
-  }, [leads, scope, showDone, me]);
-
-  const today = startOfToday();
-  const overdue = rows.filter((r) => !r.task.done && r.due && r.due < today).length;
-  const dueToday = rows.filter((r) => !r.task.done && r.due && r.due.getTime() === today.getTime()).length;
-
+  const items = useMemo(() => workItems(leads, who), [leads, who]);
+  const done = useMemo(() => (!showDone ? [] : leads.flatMap((lead) => parseTasks(lead).filter((t) => t.done && (!who || String(t.owner || lead.owner || "").toLowerCase() === who)).map((task) => ({ lead, task })))
+    .sort((a, b) => (parseDMY(b.task.done_at || b.task.due) || 0) - (parseDMY(a.task.done_at || a.task.due) || 0))), [leads, who, showDone]);
+  const today = startOfToday(), showOwner = scope === "all";
+  const late = items.filter((x) => x.due && x.due < today), now = items.filter((x) => x.due && x.due.getTime() === today.getTime());
+  const next = items.filter((x) => x.due && x.due > today), undated = items.filter((x) => !x.due);
   return (
     <div>
-      <h1 style={styles.pageTitle}>משימות</h1>
-      <p style={styles.pageSub}>כל המשימות הפתוחות על פני כל הלידים, לפי מועד</p>
-
-      <div style={styles.kpiRow} className="kpi-row">
-        <Kpi icon={<Clock size={20} />} tint="#EF4444" label="באיחור" value={overdue} />
-        <Kpi icon={<CalendarClock size={20} />} tint={KAPPA.teal} label="להיום" value={dueToday} />
-        <Kpi icon={<CheckCircle2 size={20} />} tint="#10B981" label="פתוחות סה״כ" value={rows.filter((r) => !r.task.done).length} />
-      </div>
-
-      <div style={styles.taskBar}>
-        <div style={styles.viewToggle}>
-          <button onClick={() => setScope("mine")} style={{ ...styles.toggleBtn, ...(scope === "mine" ? styles.toggleActive : {}) }}>שלי</button>
-          <button onClick={() => setScope("all")} style={{ ...styles.toggleBtn, ...(scope === "all" ? styles.toggleActive : {}) }}>הכל</button>
+      <div style={styles.pageHeadRow}>
+        <div>
+          <h1 style={styles.pageTitle}>משימות</h1>
+          <p style={{ ...styles.pageSub, marginBottom: 0 }}>{items.length === 0 ? "אין משימות פתוחות" : [countOf(items.length, "משימה פתוחה אחת", "משימות פתוחות"), late.length > 0 && `${late.length} באיחור`, now.length > 0 && `${now.length} להיום`].filter(Boolean).join(" · ")}</p>
         </div>
-        <label style={styles.taskShowDone}>
-          <input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
-          הצג גם משימות שהושלמו
-        </label>
+        <ScopeToggle scope={scope} pick={pick} />
       </div>
-
-      {rows.length === 0 ? (
-        <div style={styles.centerState}>
-          <CheckCircle2 size={38} color="#CBD5E1" />
-          <p style={styles.stateText}>אין משימות פתוחות. אפשר להוסיף משימה מתוך כרטיס הליד.</p>
-        </div>
-      ) : (
-        <div style={styles.taskList}>
-          {rows.map(({ lead, task, due }) => {
-            const late = !task.done && due && due < today;
-            const isToday = !task.done && due && due.getTime() === today.getTime();
-            return (
-              <div key={lead.id + task.id} style={styles.taskRow}>
-                <TaskCheck done={!!task.done} onToggle={() => onToggle(lead, task.id)} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ ...styles.taskTitle, textDecoration: task.done ? "line-through" : "none", color: task.done ? "#94A3B8" : KAPPA.ink }}>
-                    {task.title}
-                  </div>
-                  <div style={styles.taskMeta}>
-                    {typeLabel(task.type)} · <button className="row-btn" style={styles.taskLeadLink} onClick={() => onOpen(lead)}>{lead.name}</button>
-                    {task.owner ? ` · ${ownerLabel(task.owner, userRows)}` : ""}
-                  </div>
-                </div>
-                <span style={{ ...styles.taskDue, color: late ? "#EF4444" : isToday ? KAPPA.tealDark : "#94A3B8" }}>
-                  {task.due || "ללא תאריך"}
-                </span>
-                {!task.done && (
-                  <button style={styles.quickBtn} onClick={() => onSnooze(lead, task.id, 1)}>דחה יום</button>
-                )}
+      {items.length === 0 && (
+        <div style={styles.centerState}><CheckCircle2 size={38} color="#94A3B8" /><p style={styles.stateText}>הכול סגור. משימה חדשה מוסיפים מתוך כרטיס הליד.</p></div>
+      )}
+      <WorkList title="באיחור" tone="#B42318" items={late} work={work} showOwner={showOwner} limit={20} />
+      <WorkList title="היום" items={now} work={work} showOwner={showOwner} limit={20} />
+      <WorkList title="בהמשך" items={next} work={work} showOwner={showOwner} limit={20} />
+      <WorkList title="בלי תאריך" items={undated} work={work} showOwner={showOwner} limit={20} />
+      <label style={styles.taskShowDone}><input type="checkbox" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} /> להציג גם משימות שבוצעו</label>
+      {showDone && (
+        <div style={{ ...styles.taskList, marginTop: 12 }}>
+          {done.length === 0 && <div style={styles.workEmpty}>עוד לא סומנו משימות כבוצעו.</div>}
+          {done.slice(0, 50).map(({ lead, task }) => (
+            <div key={lead.id + task.id} style={styles.taskRow}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <button className="work-name" style={{ ...styles.workName, fontSize: 16 }} onClick={() => work.onOpen(lead)}>{lead.name}</button>
+                <div style={styles.workMeta}>{joinBits([task.title || typeLabel(task.type), task.done_at && `בוצע ב-${task.done_at}`, showOwner && task.owner && ownerLabel(task.owner, userRows)])}</div>
               </div>
-            );
-          })}
+              {canEdit && <button style={styles.quietLink} onClick={() => work.onToggle(lead, task.id)}>להחזיר לפתוחות</button>}
+            </div>
+          ))}
         </div>
       )}
-      <TaskTypesManager flash={flash} />
+      <TaskTypesManager flash={flash} isMobile={isMobile} />
     </div>
   );
 }
 
 // Editing the list of task types available in every lead's task form.
 // Renaming keeps the type's id, so tasks already recorded against it follow the
-// new name instead of losing their type.
+// new name instead of losing their type. The call type and the names the system
+// itself uses can't be deleted or taken.
+const SYSTEM_TYPE_NAMES = ["אחר", "דמי הפניה", "תשלום דמי הפניה"];
 function TaskTypesManager({ flash }) {
   const { rows, state, save, remove, reload } = useTaskTypes();
   const { isAdmin } = useUsers();
+  const [open, setOpen] = useState(false);
   const [newLabel, setNewLabel] = useState("");
   const [busy, setBusy] = useState("");
   const [editId, setEditId] = useState("");
   const [draft, setDraft] = useState("");
   const [confirmDel, setConfirmDel] = useState("");
-
   if (!isAdmin) return null;
-
+  const taken = (label, exceptId) => {
+    if (SYSTEM_TYPE_NAMES.includes(label)) { flash("השם הזה שמור למערכת", "err"); return true; }
+    if (rows.some((t) => t.label === label && t.type_id !== exceptId)) { flash("סוג משימה בשם הזה כבר קיים", "err"); return true; }
+    return false;
+  };
   const addType = async () => {
     const label = newLabel.trim();
-    if (!label) return;
-    if (rows.some((t) => t.label === label)) { flash("סוג משימה בשם הזה כבר קיים", "err"); return; }
+    if (!label || taken(label)) return;
     setBusy("add");
     const ok = await save({ label, active: true, sort: (rows.length + 1) * 10 });
     setBusy("");
     if (ok) { setNewLabel(""); flash("סוג המשימה נוסף"); } else flash("ההוספה נכשלה", "err");
   };
-
   const commit = async (row) => {
     const label = draft.trim();
     setEditId("");
-    if (!label || label === row.label) return;
+    if (!label || label === row.label || taken(label, row.type_id)) return;
     setBusy(row.type_id);
     const ok = await save({ ...row, label });
     setBusy("");
     flash(ok ? "השם עודכן" : "העדכון נכשל", ok ? "ok" : "err");
   };
-
   const removeType = async (row) => {
     if (confirmDel !== row.type_id) { setConfirmDel(row.type_id); return; }
     setConfirmDel("");
@@ -4148,283 +4608,249 @@ function TaskTypesManager({ flash }) {
     setBusy("");
     flash(ok ? "סוג המשימה נמחק" : "המחיקה נכשלה", ok ? "ok" : "err");
   };
-
   return (
-    <div style={{ ...styles.card, marginTop: 24 }}>
-      <div style={styles.cardHead}><h3 style={styles.cardTitle}>סוגי משימות</h3></div>
-
-      <div style={styles.addCampaignRow}>
-        <input style={styles.addCampaignInput} placeholder="סוג משימה חדש…" value={newLabel}
-          onChange={(e) => setNewLabel(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") addType(); }} />
-        <button style={{ ...styles.addCampaignBtn, opacity: busy === "add" || !newLabel.trim() ? 0.5 : 1 }}
-          disabled={busy === "add" || !newLabel.trim()} onClick={addType}>
-          {busy === "add" ? "מוסיף…" : "הוסף"}
-        </button>
-      </div>
-
-      {state === "error" && (
-        <div style={styles.centerState}>
-          <AlertCircle size={30} color="#EF4444" />
-          <p style={styles.stateText}>לא הצלחנו לטעון את סוגי המשימות.</p>
-          <button style={styles.retryBtn} onClick={reload}>נסה שוב</button>
+    <div style={{ ...styles.card, marginTop: 28 }}>
+      <button type="button" style={{ ...styles.foldHead, padding: "16px 22px" }} aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span style={styles.foldTitle}>סוגי משימות</span>
+        <span style={styles.foldSummary}>{rows.map((t) => t.label).join(", ")}</span>
+        <ChevronDown size={18} color={KAPPA.sub} style={{ marginInlineStart: "auto", flexShrink: 0, transform: open ? "rotate(180deg)" : "none" }} />
+      </button>
+      {open && (
+        <div style={{ padding: "0 0 16px" }}>
+          <div style={styles.addCampaignRow}>
+            <input style={styles.addCampaignInput} placeholder="סוג משימה חדש" aria-label="סוג משימה חדש" value={newLabel} onChange={(e) => setNewLabel(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") addType(); }} />
+            <button style={{ ...styles.addCampaignBtn, opacity: busy === "add" || !newLabel.trim() ? 0.5 : 1 }} disabled={busy === "add" || !newLabel.trim()} onClick={addType}>{busy === "add" ? "מוסיף…" : "הוסף"}</button>
+          </div>
+          {state === "error" && (
+            <div style={styles.centerState}>
+              <AlertCircle size={30} color="#B91C1C" />
+              <p style={styles.stateText}>לא הצלחנו לטעון את סוגי המשימות.</p>
+              <button style={styles.retryBtn} onClick={reload}>נסה שוב</button>
+            </div>
+          )}
+          {rows.map((t) => (
+            <div key={t.type_id} style={styles.typeRow}>
+              {editId === t.type_id ? (
+                <input style={{ ...styles.input, maxWidth: 220 }} value={draft} autoFocus aria-label={`שם חדש ל${t.label}`} onChange={(e) => setDraft(e.target.value)} onBlur={() => commit(t)}
+                  onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); if (e.key === "Escape") { e.stopPropagation(); setEditId(""); } }} />
+              ) : (
+                <button className="row-btn" style={{ ...styles.campName, flex: 1, textAlign: "right" }} title="לחץ כדי לשנות את השם" onClick={() => { setDraft(t.label); setEditId(t.type_id); }}>{t.label}</button>
+              )}
+              {t.type_id === CALL_TYPE
+                ? <span style={styles.lockedNote}><Lock size={14} /> המערכת נשענת עליו</span>
+                : (
+                  <button style={{ ...styles.campToggleBtn, opacity: busy === t.type_id ? 0.5 : 1, background: confirmDel === t.type_id ? "#B91C1C" : "#FEF2F2", color: confirmDel === t.type_id ? "#fff" : "#B91C1C", borderColor: confirmDel === t.type_id ? "#B91C1C" : "#FECACA" }}
+                    disabled={busy === t.type_id} onClick={() => removeType(t)} onBlur={() => setConfirmDel((v) => (v === t.type_id ? "" : v))}>
+                    <Trash2 size={14} /> {confirmDel === t.type_id ? "בטוח? לחץ שוב" : "מחק"}
+                  </button>
+                )}
+            </div>
+          ))}
+          <p style={styles.costHint}>אלה הסוגים שמוצעים בכרטיס הליד, ולצידם תמיד "אחר" להקלדה חופשית. מחיקת סוג לא משנה משימות שכבר נוצרו.</p>
         </div>
       )}
-
-      {rows.length > 0 && (
-        <div style={{ overflowX: "auto" }}>
-          <table style={styles.statTable}>
-            <thead>
-              <tr>
-                <th style={styles.th}>סוג המשימה</th>
-                <th style={styles.thCenter}>פעולות</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((t) => (
-                <tr key={t.type_id}>
-                  <td style={styles.tdName}>
-                    {editId === t.type_id ? (
-                      <input style={{ ...styles.input, maxWidth: 220 }} value={draft} autoFocus
-                        onChange={(e) => setDraft(e.target.value)}
-                        onBlur={() => commit(t)}
-                        onKeyDown={(e) => { if (e.key === "Enter") commit(t); if (e.key === "Escape") setEditId(""); }} />
-                    ) : (
-                      <button className="row-btn" style={styles.campName} title="לחץ כדי לשנות את השם"
-                        onClick={() => { setDraft(t.label); setEditId(t.type_id); }}>
-                        {t.label}
-                      </button>
-                    )}
-                  </td>
-                  <td style={styles.tdCenter}>
-                    <button
-                      style={{ ...styles.campToggleBtn,
-                        opacity: busy === t.type_id ? 0.5 : 1,
-                        background: confirmDel === t.type_id ? "#EF4444" : "#FEF2F2",
-                        color: confirmDel === t.type_id ? "#fff" : "#B91C1C",
-                        borderColor: confirmDel === t.type_id ? "#EF4444" : "#FECACA" }}
-                      disabled={busy === t.type_id}
-                      onClick={() => removeType(t)}
-                      onBlur={() => setConfirmDel((v) => (v === t.type_id ? "" : v))}>
-                      <Trash2 size={14} /> {confirmDel === t.type_id ? "בטוח? לחץ שוב" : "מחק"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <p style={styles.costHint}>
-        הסוגים כאן הם אלה שיוצעו בבורר המשימות בתוך כל ליד. לחיצה על שם מאפשרת לערוך אותו.
-        מחיקת סוג לא משנה משימות שכבר נוצרו — הן ימשיכו להציג את השם שנשמר בהן.
-        בנוסף לסוגים האלה קיימת תמיד האפשרות "אחר", שפותחת שדה להקלדת שם חופשי.
-      </p>
     </div>
   );
 }
 
-// Tasks for a single lead, inside the drawer.
-function TasksBlock({ lead, owners, session, onSaveTasks, onNotify }) {
+// Tasks for a single lead, inside the drawer. Open ones first; done ones fold.
+function TasksBlock({ lead, owners, session, canEdit, onChangeTasks, onFee, onDirty }) {
   const tasks = parseTasks(lead);
   const { active: taskTypes, label: typeLabel } = useTaskTypes();
   const { rows: userRows } = useUsers();
+  const [adding, setAdding] = useState(false);
+  const [showDone, setShowDone] = useState(false);
   const [type, setType] = useState("");
   const [customTitle, setCustomTitle] = useState("");
   const [due, setDue] = useState("");
-  // Follow-ups are handled by Ofer by default; fall back to the signed-in user
-  // if he isn't an assignable owner in this workspace.
-  const [owner, setOwner] = useState(
-    owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : ((session && session.email) || "")
-  );
+  const defaultOwner = lead.owner || (owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : ((session && session.email) || ""));
+  const [owner, setOwner] = useState(defaultOwner);
   const [saving, setSaving] = useState(false);
-
-  // Keep the selection valid once the types finish loading.
-  useEffect(() => {
-    if (!type && taskTypes.length) setType(taskTypes[0].type_id);
-  }, [taskTypes, type]);
-
-  const isOther = type === OTHER_TASK;
+  const typeId = type || (taskTypes[0] && taskTypes[0].type_id) || OTHER_TASK;
+  const isOther = typeId === OTHER_TASK;
   // The chosen type is the task's name; "אחר" swaps in whatever was typed.
-  const resolvedTitle = isOther ? customTitle.trim() : (typeLabel(type) || "");
-  const canAdd = resolvedTitle !== "" && !saving;
-
+  const title = isOther ? customTitle.trim() : (typeLabel(typeId) || "");
+  useEffect(() => { if (onDirty) onDirty(adding && (customTitle.trim() !== "" || due !== "")); }, [adding, customTitle, due]); // eslint-disable-line react-hooks/exhaustive-deps
   const add = async () => {
-    if (!canAdd) return;
+    if (!title || saving) return;
     setSaving(true);
-    await onSaveTasks(lead, [...tasks, {
-      id: newTaskId(), title: resolvedTitle, type, due, owner,
-      done: false, created_at: todayStr(),
-    }]);
-    if (onNotify && owner) {
-      onNotify("task_assigned", {
-        to: owner, task_title: resolvedTitle, lead_name: lead.name, due,
-        actor_name: (session && session.name) || "",
-      });
-    }
-    setCustomTitle(""); setDue("");
+    const task = { id: newTaskId(), title, type: typeId, due, owner, done: false, created_at: todayStr() };
+    const ok = await onChangeTasks(lead.id, (ts) => [...ts, task], { tell: [task], message: "המשימה נוספה" });
     setSaving(false);
+    if (ok) { setCustomTitle(""); setDue(""); setAdding(false); }
   };
-  const toggle = (id) => onSaveTasks(lead, tasks.map((x) => (x.id === id
-    ? { ...x, done: !x.done, done_at: !x.done ? todayStr() : "" } : x)));
-  const remove = (id) => onSaveTasks(lead, tasks.filter((x) => x.id !== id));
-  // Change one field of a task in place. A call task's date drives the lead's
-  // "שיחה הבאה" (the update path keeps the two in step), and a new owner gets
-  // the same "task assigned" notice as on a new task.
-  const patchTask = (id, patch) => {
-    const t = tasks.find((x) => x.id === id);
-    if (!t) return;
-    onSaveTasks(lead, tasks.map((x) => (x.id === id ? { ...x, ...patch } : x)));
-    if (patch.owner && patch.owner !== t.owner && onNotify) {
-      onNotify("task_assigned", {
-        to: patch.owner, task_title: patch.title || t.title, lead_name: lead.name, due: patch.due !== undefined ? patch.due : t.due,
-        actor_name: (session && session.name) || "",
-      });
-    }
-  };
-
-  const sorted = [...tasks].sort((a, b) => {
-    if (a.done !== b.done) return a.done ? 1 : -1;
-    const da = parseDMY(a.due), db = parseDMY(b.due);
-    return (da ? da.getTime() : Infinity) - (db ? db.getTime() : Infinity);
-  });
-
+  const patchTask = (t, patch) => onChangeTasks(lead.id, (ts) => ts.map((x) => (x.id === t.id ? { ...x, ...patch } : x)),
+    patch.owner && patch.owner !== t.owner ? { tell: [{ ...t, ...patch }] } : undefined);
+  const byDue = (a, b) => (parseDMY(a.due) || Infinity) - (parseDMY(b.due) || Infinity);
+  const open = tasks.filter((t) => !t.done).sort(byDue), done = tasks.filter((t) => t.done);
+  const toggle = (t) => patchTask(t, { done: !t.done, done_at: !t.done ? todayStr() : "" });
   return (
-    <div style={styles.summaryBox}>
-      <div style={styles.summaryLabel}>משימות</div>
-      {sorted.length === 0 && <div style={styles.histEmpty}>אין משימות פתוחות לליד הזה.</div>}
-      {sorted.map((t) => {
-        // Late means before today; a task due today isn't late yet.
-        const dueDate = parseDMY(t.due);
-        const late = !t.done && !!dueDate && dueDate < startOfToday();
+    <div style={styles.block}>
+      <div style={styles.blockHead}>
+        <h3 style={{ ...styles.blockTitle, margin: 0 }}>משימות</h3>
+        {canEdit && !adding && <button style={styles.linkBtn} onClick={() => { setOwner(defaultOwner); setAdding(true); }}><Plus size={16} /> הוסף משימה</button>}
+      </div>
+      {open.length === 0 && !adding && <div style={styles.histEmpty}>אין משימות פתוחות.</div>}
+      {open.map((t) => {
+        const d = parseDMY(t.due), late = !!d && d < startOfToday(), system = t.type === REFERRAL_FEE_TYPE;
         return (
           <div key={t.id} style={styles.taskMini}>
-            <TaskCheck done={!!t.done} onToggle={() => toggle(t.id)} compact />
-            {t.done ? (
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ ...styles.taskMiniTitle, textDecoration: "line-through", color: "#94A3B8" }}>{t.title}</div>
-                <div style={styles.taskMiniMeta}>
-                  {typeLabel(t.type)}{t.due ? ` · ${t.due}` : ""}{t.owner ? ` · ${ownerLabel(t.owner, userRows)}` : ""}
-                </div>
+            {t.ask ? <span style={{ ...styles.taskCheckBox, borderStyle: "dashed" }} /> : <TaskCheck done={false} onToggle={() => toggle(t)} compact />}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={styles.taskMiniTitle}>
+                {canEdit && !system ? <InlineText value={t.title} placeholder="שם המשימה" onCommit={(v) => { if (v && v !== t.title) patchTask(t, { title: v }); }} /> : t.title}
               </div>
-            ) : (
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ ...styles.taskMiniTitle, color: KAPPA.ink }}>
-                  <InlineText value={t.title} placeholder="שם המשימה"
-                    onCommit={(v) => { if (v && v !== t.title) patchTask(t.id, { title: v }); }} />
-                </div>
-                <div style={styles.taskMiniEditRow}>
-                  <span>{typeLabel(t.type)}</span>
-                  <span>·</span>
-                  <InlineDate value={t.due || ""} placeholder="ללא מועד"
-                    onCommit={(v) => { if (v !== (t.due || "")) patchTask(t.id, { due: v }); }} />
-                  <span>·</span>
-                  <span className="inline-date" style={{ ...styles.inlineSelectWrap, margin: 0, maxWidth: 190 }} title="לחץ לשינוי אחראי — נשמר מיד">
-                    <select style={{ ...styles.inlineSelect, fontSize: 12, fontWeight: 600, color: "#64748B" }}
-                      value={t.owner || ""} aria-label="אחראי"
-                      onChange={(e) => { if (e.target.value !== (t.owner || "")) patchTask(t.id, { owner: e.target.value }); }}>
-                      <option value="">ללא אחראי</option>
-                      {(t.owner && !owners.includes(t.owner) ? owners.concat([t.owner]) : owners).map((o) => (
-                        <option key={o} value={o}>{ownerLabel(o, userRows)}</option>
-                      ))}
+              <div style={styles.taskMiniEditRow}>
+                {canEdit ? <InlineDate value={t.due || ""} placeholder="בלי תאריך" onCommit={(v) => { if (v !== (t.due || "")) patchTask(t, { due: v }); }} /> : <span>{t.due || "בלי תאריך"}</span>}
+                {late && <span style={styles.taskLate}>באיחור</span>}
+                {canEdit ? (
+                  <span className="inline-date" style={{ ...styles.inlineSelectWrap, margin: 0, maxWidth: 190 }} title="לחץ לשינוי האחראי. נשמר מיד">
+                    <select style={{ ...styles.inlineSelect, fontSize: 14, fontWeight: 600, color: KAPPA.sub }} value={t.owner || ""} aria-label="אחראי"
+                      onChange={(e) => { if (e.target.value !== (t.owner || "")) patchTask(t, { owner: e.target.value }); }}>
+                      <option value="">בלי אחראי</option>
+                      {(t.owner && !owners.includes(t.owner) ? owners.concat([t.owner]) : owners).map((o) => <option key={o} value={o}>{ownerLabel(o, userRows)}</option>)}
                     </select>
                   </span>
-                </div>
+                ) : (t.owner && <span>{ownerLabel(t.owner, userRows)}</span>)}
               </div>
-            )}
-            {late && <span style={styles.taskLate}>באיחור</span>}
-            {t.type === REFERRAL_FEE_TYPE
-              ? <span style={styles.taskDeleteSpacer} title="משימת מערכת: אפשר לסמן כבוצע, לא למחוק" />
-              : <button style={styles.taskDelete} onClick={() => remove(t.id)} aria-label="מחק משימה" title="מחק">×</button>}
+              {t.ask && canEdit && (
+                <div style={{ ...styles.feeRow, marginTop: 8 }}>
+                  <button type="button" style={{ ...styles.feeBtn, ...styles.feeBtnOn }} onClick={() => onFee(lead, FEE_YES)}>כן, מגיעים</button>
+                  <button type="button" style={styles.feeBtn} onClick={() => onFee(lead, FEE_NO)}>לא מגיעים</button>
+                </div>
+              )}
+            </div>
+            {canEdit && !system && <button style={styles.taskDelete} onClick={() => onChangeTasks(lead.id, (ts) => ts.filter((x) => x.id !== t.id), { message: "המשימה נמחקה" })} aria-label="מחק משימה" title="מחק">×</button>}
           </div>
         );
       })}
-      <div
-        style={{ ...styles.taskAddGrid, gridTemplateColumns: isOther ? "1fr 1.6fr 1.2fr" : "1fr 1.2fr" }}
-        className="task-add-grid">
-        <select style={styles.input} value={type} onChange={(e) => setType(e.target.value)} aria-label="סוג משימה">
-          {taskTypes.map((t) => <option key={t.type_id} value={t.type_id}>{t.label}</option>)}
-          <option value={OTHER_TASK}>אחר…</option>
-        </select>
-        {isOther && (
-          <input style={styles.input} placeholder="שם המשימה…" value={customTitle} autoFocus
-            onChange={(e) => setCustomTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
-        )}
-        <select style={styles.input} value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="אחראי">
-          {owners.map((o) => <option key={o} value={o}>{ownerLabel(o, userRows)}</option>)}
-        </select>
-      </div>
-      <div style={styles.taskAddFoot}>
-        <div style={{ flex: 1, minWidth: 160 }}>
-          <DateField label="מועד יעד" value={due} onChange={setDue} />
+      {adding && (
+        <div style={styles.addTaskBox}>
+          <div style={styles.fieldRow}>
+            <Field label="מה לעשות">
+              <select style={styles.input} value={typeId} onChange={(e) => setType(e.target.value)}>
+                {taskTypes.map((t) => <option key={t.type_id} value={t.type_id}>{t.label}</option>)}
+                <option value={OTHER_TASK}>אחר…</option>
+              </select>
+            </Field>
+            <DateField label="עד מתי" value={due} onChange={setDue} />
+          </div>
+          {isOther && <Field label="שם המשימה"><input style={styles.input} value={customTitle} autoFocus onChange={(e) => setCustomTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") add(); }} /></Field>}
+          <Field label="אחראי">
+            <select style={styles.input} value={owner} onChange={(e) => setOwner(e.target.value)}>
+              {(owner && !owners.includes(owner) ? owners.concat([owner]) : owners).map((o) => <option key={o} value={o}>{ownerLabel(o, userRows)}</option>)}
+            </select>
+          </Field>
+          <div style={{ display: "flex", gap: 10 }}>
+            <MainBtn style={{ flex: 1 }} disabled={!title || saving} onClick={add}>{saving ? "שומר…" : "הוסף משימה"}</MainBtn>
+            <SideBtn onClick={() => { setAdding(false); setCustomTitle(""); setDue(""); }}>ביטול</SideBtn>
+          </div>
         </div>
-        <button style={{ ...styles.summaryAddBtn, opacity: canAdd ? 1 : 0.5, cursor: canAdd ? "pointer" : "not-allowed" }}
-          disabled={!canAdd} onClick={add}>
-          {saving ? "שומר…" : "הוסף משימה"}
-        </button>
-      </div>
+      )}
+      {done.length > 0 && (
+        <>
+          <button style={styles.quietLink} aria-expanded={showDone} onClick={() => setShowDone((v) => !v)}>{showDone ? "להסתיר משימות שבוצעו" : countOf(done.length, "משימה אחת שבוצעה", "משימות שבוצעו")}</button>
+          {showDone && done.map((t) => (
+            <div key={t.id} style={styles.taskMini}>
+              <TaskCheck done onToggle={() => toggle(t)} compact />
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ ...styles.taskMiniTitle, color: KAPPA.sub, textDecoration: "line-through" }}>{t.title}</div>
+                <div style={styles.taskMiniMeta}>{joinBits([t.done_at && `בוצע ב-${t.done_at}`, t.owner && ownerLabel(t.owner, userRows)])}</div>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
     </div>
   );
 }
 
 // ============ Journey ============
-function JourneyBoard({ leads, onOpen }) {
+// Who is on their way in, whose move it is, for how long, and the one button
+// that takes them to the next step.
+function JourneyBoard({ leads, onOpen, onStart, onSend, onFinish, canEdit }) {
+  const rows = leads.map((lead) => {
+    const j = journeyState(lead);
+    const since = parseDMY(lead.journey_updated_at) || (j.sent ? null : parseDMY(lead.stage_since));
+    return { lead, j, days: since ? Math.max(0, dayDiff(startOfToday(), since)) : null };
+  }).sort((a, b) => (a.j.state === "theirs") - (b.j.state === "theirs") || (b.days || 0) - (a.days || 0));
+  const ours = rows.filter((r) => r.j.state !== "theirs").length;
   return (
     <div>
       <h1 style={styles.pageTitle}>ליווי משקיעים</h1>
-      <p style={styles.pageSub}>מי שסימן "מעוניין להשקיע" עובר אוטומטית למסלול הכניסה להשקעה</p>
-      {leads.length === 0 && (
-        <div style={styles.centerState}>
-          <Target size={40} color="#CBD5E1" />
-          <p style={styles.stateText}>אין עדיין משקיעים בליווי. סמן ליד כ"מעוניין להשקיע" והוא יופיע כאן.</p>
-        </div>
+      <p style={styles.pageSub}>
+        {rows.length === 0 ? `מי שעובר ל"${stageOf("interested").label}" מופיע כאן, עד שהוא מסיים את הקליטה`
+          : <>{countOf(rows.length, "משקיע אחד בליווי", "משקיעים בליווי")}{ours > 0 ? <> · <strong style={{ color: "#B45309" }}>{countOf(ours, "אחד מחכה לכם", "מחכים לכם")}</strong></> : " · כולם אצל המשקיעים"}</>}
+      </p>
+      {rows.length === 0 && (
+        <div style={styles.centerState}><Target size={40} color="#94A3B8" /><p style={styles.stateText}>אין כרגע משקיעים בליווי.</p></div>
       )}
       <div style={styles.journeyList}>
-        {leads.map((l) => (
-          <div key={l.id} style={styles.journeyCard}>
-            <div style={styles.journeyHead}>
-              <div style={{ ...styles.avatar, background: KAPPA.tealSoft, color: KAPPA.teal }}>{initials(l.name)}</div>
-              <div style={{ flex: 1 }}>
-                <div style={styles.journeyName}>{l.name}</div>
-                <div style={styles.journeyMeta}>{l.track} · {fmtMoney(l.amount)}</div>
+        {rows.map(({ lead: l, j, days }) => {
+          const mine = j.state !== "theirs", step = JOURNEY_SEND[j.next] || {};
+          return (
+            <div key={l.id} style={{ ...styles.journeyCard, borderRight: `4px solid ${mine ? "#F59E0B" : KAPPA.teal}` }}>
+              <div style={styles.journeyHead}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <button className="work-name" style={styles.workName} onClick={() => onOpen(l)}>{l.name}</button>
+                  <div style={styles.journeyMeta}>
+                    {[l.track, Number(l.amount) > 0 && fmtMoney(l.amount)].filter(Boolean).map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<bdi>{x}</bdi></React.Fragment>)}
+                  </div>
+                </div>
+                <StageChip stage={stageOf(l.stage)} />
               </div>
-              <button style={styles.linkBtn} onClick={() => onOpen(l)}>פרטים <ArrowLeft size={14} /></button>
+              <JourneyBar lead={l} />
+              <div className="journey-now" style={styles.journeyNow}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={styles.journeyWait}>{j.state === "idle" ? "הליווי עוד לא התחיל" : mine ? <>התור שלכם: {step.todo}</> : <>מחכים למשקיע {JOURNEY_WAIT[j.sent]}</>}</div>
+                  {days != null && <div style={styles.journeyDays}>{days === 0 ? "מהיום" : days === 1 ? "מאתמול" : `כבר ${daysText(days)}`}</div>}
+                </div>
+                {canEdit && (
+                  <div className="journey-btns" style={styles.journeyBtns}>
+                    {j.state === "idle" ? <MainBtn style={styles.journeyBtn} onClick={() => onStart(l)}>{step.button}</MainBtn>
+                      : mine ? <MainBtn style={styles.journeyBtn} onClick={() => onSend(l, j.next)}>{step.button}</MainBtn>
+                      : <SideBtn style={styles.journeyBtn} onClick={() => onSend(l, j.next)}>{step.button}</SideBtn>}
+                    {j.state !== "idle" && <button style={styles.quietLink} onClick={() => onFinish(l)}>הליווי הסתיים</button>}
+                  </div>
+                )}
+              </div>
             </div>
-            <JourneyBar current={Number(l.journey_stage) || 0} done={Number(l.journey_done) || 0} />
-          </div>
-        ))}
+          );
+        })}
       </div>
     </div>
   );
 }
-function JourneyBar({ current, done }) {
-  // current = the active stage (1-6), shown with a ring around the number.
-  // done = highest completed stage (0-6), shown filled with a check.
-  const activeIdx = (Number(current) || 0) - 1; // 0-based index of the active step
-  const doneCount = Number(done) || 0;           // how many steps are fully complete
+// The six steps. Done ones are filled, the current one has a ring. On a narrow
+// card only the current step is named, so nothing has to be tiny.
+function JourneyBar({ lead, narrow }) {
+  const isMobile = useIsMobile();
+  const { sent, done } = journeyState(lead);
+  const small = narrow || isMobile;
+  const at = Math.min(JOURNEY_LAST, Math.max(1, done >= sent ? done + 1 : sent));
   return (
-    <div style={styles.journeyBar} className="journey-bar">
-      {JOURNEY.map((label, i) => {
-        const isDone = i < doneCount;              // fully completed → filled
-        const isActive = i === activeIdx && !isDone; // reached but not yet completed → ring
-        return (
-          <React.Fragment key={i}>
-            <div style={styles.jStep} className="journey-step">
-              <div className="journey-dot" style={{
-                ...styles.jDot,
-                background: isDone ? KAPPA.teal : "#fff",
-                borderColor: (isDone || isActive) ? KAPPA.teal : "#E2E8F0",
-                borderWidth: isActive ? 3 : 2,
-                color: isDone ? "#fff" : isActive ? KAPPA.teal : "#CBD5E1",
-                boxShadow: isActive ? `0 0 0 4px ${KAPPA.teal}22` : "none",
-              }}>{isDone ? <CheckCircle2 size={15} /> : i + 1}</div>
-              <span className="journey-label" style={{ ...styles.jLabel, color: (isDone || isActive) ? KAPPA.ink : "#94A3B8", fontWeight: isActive ? 700 : 500 }}>{label}</span>
-            </div>
-            {i < JOURNEY.length - 1 && <div className="journey-line" style={{ ...styles.jLine, background: i < doneCount ? KAPPA.teal : "#E2E8F0" }} />}
-          </React.Fragment>
-        );
-      })}
+    <div>
+      <div style={styles.journeyBar} role="img" aria-label={`שלב ${at} מתוך ${JOURNEY_LAST}: ${JOURNEY[at - 1]}`}>
+        {JOURNEY.map((label, i) => {
+          const isDone = i < done, isNow = i === at - 1 && !isDone;
+          return (
+            <React.Fragment key={i}>
+              <div style={{ ...styles.jStep, ...(small ? { width: "auto" } : {}) }}>
+                <div style={{
+                  ...styles.jDot, ...(small ? styles.jDotSmall : {}),
+                  background: isDone ? KAPPA.action : "#fff",
+                  borderColor: (isDone || isNow) ? KAPPA.action : "#CBD5E1", borderWidth: isNow ? 3 : 2,
+                  color: isDone ? "#fff" : isNow ? KAPPA.action : KAPPA.sub,
+                  boxShadow: isNow ? `0 0 0 4px ${KAPPA.teal}22` : "none",
+                }}>{isDone ? <CheckCircle2 size={small ? 13 : 16} /> : i + 1}</div>
+                {!small && <span style={{ ...styles.jLabel, color: (isDone || isNow) ? KAPPA.ink : KAPPA.sub, fontWeight: isNow ? 700 : 500 }}>{label}</span>}
+              </div>
+              {i < JOURNEY.length - 1 && <div style={{ ...styles.jLine, ...(small ? { marginTop: 13 } : {}), background: i < done ? KAPPA.action : "#E2E8F0" }} />}
+            </React.Fragment>
+          );
+        })}
+      </div>
+      {small && <div style={styles.jNow}>שלב {at} מתוך {JOURNEY_LAST}: <strong>{JOURNEY[at - 1]}</strong></div>}
     </div>
   );
 }
@@ -4458,12 +4884,12 @@ const mixParsePct = (t) => {
   if (!s) return 0;
   return /^\d*\.?\d*$/.test(s) ? Math.min(100, Number(s) || 0) : NaN;
 };
-function InvestmentsEditor({ value, onChange }) {
+function InvestmentsEditor({ value, onChange, bare }) {
   const alloc = value;
   const st = allocationStatus(alloc);
   const typedTotal = Number(alloc.total) || 0;
   const barBase = Math.max(st.total, st.allocated) || 1;
-  const statusColor = st.state === "ok" ? "#16A34A" : st.state === "over" ? "#EF4444" : st.state === "under" ? "#D97706" : "#94A3B8";
+  const statusColor = st.state === "ok" ? "#047857" : st.state === "over" ? "#B42318" : st.state === "under" ? "#B45309" : KAPPA.sub;
   let statusText = "";
   if (st.state === "ok") statusText = `מחולק במלואו: ${fmtMoney(st.allocated)} · 100%`;
   else if (st.state === "under") statusText = st.allocated
@@ -4472,9 +4898,7 @@ function InvestmentsEditor({ value, onChange }) {
   else if (st.state === "over") statusText = `המסלולים גבוהים מסכום ההשקעה ב-${fmtMoney(-st.diff)} (${fmtPct(pctOf(st.allocated, st.total))}). יש להוריד מהמסלולים או להגדיל את הסכום`;
   return (
     <div style={styles.invWrap}>
-      <div style={styles.invHead}>
-        <span style={{ ...styles.fieldLabel, marginBottom: 0 }}>תמהיל השקעה</span>
-      </div>
+      {!bare && <div style={styles.invHead}><span style={{ ...styles.fieldLabel, marginBottom: 0 }}>תמהיל השקעה</span></div>}
       <div style={styles.mixTotalRow}>
         <span style={styles.mixTotalLabel}>סכום השקעה</span>
         <MixNumberInput data-alloc-total="1" style={{ ...styles.input, ...styles.mixTotalInput }}
@@ -4564,19 +4988,17 @@ function InvestmentsInline({ lead, onSave, onDirty }) {
   const save = async () => {
     if (saving || !payload) return;
     setSaving(true);
-    const next = { ...lead, ...payload };
-    try {
-      await onSave(next);
-      const after = allocationFromLead(next);
+    // A failed save leaves the split as typed, still marked as unsaved.
+    if (await onSave(lead.id, payload)) {
+      const after = allocationFromLead({ ...lead, ...payload });
       setAlloc(after);
       setBaseKey(JSON.stringify(after));
-    } finally {
-      setSaving(false);
     }
+    setSaving(false);
   };
   return (
-    <div style={{ marginBottom: 18 }} id={`lead-tracks-${lead.id}`}>
-      <InvestmentsEditor value={alloc} onChange={setAlloc} />
+    <div id={`lead-tracks-${lead.id}`}>
+      <InvestmentsEditor value={alloc} onChange={setAlloc} bare />
       {dirty && (
         <div style={{ display: "flex", gap: 10 }}>
           <button style={{ ...styles.saveBtn, flex: 1, opacity: saving || !payload ? 0.5 : 1 }} disabled={saving || !payload} onClick={save}
@@ -4608,6 +5030,7 @@ function ContactPill({ kind, value, href, external, canEdit, onCommit }) {
   const isPhone = kind === "phone";
   const Icon = isPhone ? Phone : Mail;
   const label = isPhone ? "טלפון" : "מייל";
+  const cell = isPhone ? {} : { flex: "1 1 200px" }; // an address needs the room
   const problemOf = (v) => {
     if (!v) return "";
     if (isPhone) return normPhone(v).length >= 9 ? "" : "מספר הטלפון לא תקין, לא נשמר";
@@ -4639,17 +5062,17 @@ function ContactPill({ kind, value, href, external, canEdit, onCommit }) {
   if (!value) {
     if (!canEdit) return null;
     return (
-      <div style={styles.contactCell}>
+      <div style={{ ...styles.contactCell, ...cell }}>
         <button type="button" style={styles.contactAdd} onClick={open}><Icon size={16} /> הוספת {label}</button>
         {err && <div style={styles.contactErr}>{err}</div>}
       </div>
     );
   }
   return (
-    <div style={styles.contactCell}>
-      <a href={href} style={{ ...styles.contactBtn, ...(canEdit ? { paddingLeft: 34 } : {}) }}
+    <div style={{ ...styles.contactCell, ...cell }}>
+      <a href={href || undefined} style={{ ...styles.contactBtn, ...(canEdit ? { paddingLeft: 36 } : {}) }}
         {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
-        <Icon size={16} />{value}
+        <Icon size={16} style={{ flexShrink: 0 }} /><span style={styles.ellipsis}>{value}</span>
       </a>
       {canEdit && (
         <button type="button" style={styles.contactEditBtn} onClick={open} title={`עריכת ${label}`} aria-label={`עריכת ${label}`}>
@@ -4665,25 +5088,24 @@ function ContactPill({ kind, value, href, external, canEdit, onCommit }) {
 // of the total, and payout mode.
 function InvestmentsView({ lead }) {
   const rows = parseInvestments(lead).filter((r) => r.track);
-  if (!rows.length) return null;
+  if (!rows.length) return <div style={styles.histEmpty}>עוד לא נבחרו מסלולים.</div>;
   const st = allocationStatus(allocationFromLead(lead));
   return (
-    <div style={styles.invViewWrap}>
-      <div style={styles.fieldLabel}>תמהיל השקעה</div>
+    <div>
       {rows.map((r, i) => (
         <div key={i} style={styles.invViewRow}>
           <span style={styles.invViewTrack}><span style={{ ...styles.mixDot, background: trackColor(r.track) }} />{r.track}</span>
           <span style={styles.mixViewPct}>{fmtPct(pctOf(r.amount, st.total))}</span>
           <span style={styles.invViewAmount}>{fmtMoney(r.amount)}</span>
           {isCompoundEligible(r.track) && (
-            <span style={{ ...styles.invViewMode, color: r.compound ? KAPPA.teal : "#94A3B8" }}>
+            <span style={{ ...styles.invViewMode, color: r.compound ? KAPPA.tealDark : KAPPA.sub }}>
               {r.compound ? "ריבית דריבית" : "משיכה"}
             </span>
           )}
         </div>
       ))}
       {st.state === "under" && (
-        <div style={{ ...styles.mixStatus, color: "#D97706" }}>עוד לא שויכו {fmtMoney(st.diff)} ({fmtPct(pctOf(st.diff, st.total))}) מתוך {fmtMoney(st.total)}</div>
+        <div style={{ ...styles.mixStatus, color: "#B45309" }}>עוד לא שויכו {fmtMoney(st.diff)} ({fmtPct(pctOf(st.diff, st.total))}) מתוך {fmtMoney(st.total)}</div>
       )}
     </div>
   );
@@ -4693,242 +5115,242 @@ function InvestmentsView({ lead }) {
 // moved the lead, when, and how long it sat in the previous stage.
 function StageHistory({ lead }) {
   const { events: allEvents, state, ensure } = useStats();
+  const { rows: userRows } = useUsers();
   useEffect(() => { ensure(); }, [ensure]);
   const events = useMemo(() => allEvents
     .filter((e) => String(e.lead_id || "") === String(lead.id))
-    .sort((a, b) => {
-      const da = parseStamp(a.changed_at), db = parseStamp(b.changed_at);
-      return (db ? db.getTime() : 0) - (da ? da.getTime() : 0);
-    }), [allEvents, lead.id]);
-  const loading = state === "loading" || state === "idle";
-  const error = state === "error";
-
+    .map((e) => ({ ...e, at: eventTime(e) }))
+    .sort((a, b) => (b.at ? b.at.getTime() : 0) - (a.at ? a.at.getTime() : 0)), [allEvents, lead.id]);
+  if (state === "loading" || state === "idle") return <div style={styles.histEmpty}>טוען…</div>;
+  if (state === "error") return <div style={styles.histEmpty}>לא הצלחנו לטעון את ההיסטוריה.</div>;
+  const born = parseDMY(lead.created_at);
   return (
-    <div style={styles.summaryBox}>
-      <div style={styles.summaryLabel}>היסטוריית שלבים</div>
-      {loading && <div style={styles.histEmpty}>טוען…</div>}
-      {error && <div style={styles.histEmpty}>לא הצלחנו לטעון את ההיסטוריה.</div>}
-      {!loading && !error && events.length === 0 && (
-        <div style={styles.histEmpty}>אין עדיין מעברי שלבים מתועדים לליד הזה.</div>
-      )}
-      {!loading && !error && events.map((e, i) => {
-        const to = stageOf(e.to_stage);
-        const from = e.from_stage ? stageOf(e.from_stage) : null;
-        const prev = events[i + 1];
-        const d1 = parseStamp(e.changed_at), d0 = prev ? parseStamp(prev.changed_at) : null;
-        const held = d0 && d1 ? Math.max(0, Math.round((d1 - d0) / 86400000)) : null;
+    <div>
+      {events.map((e, i) => {
+        const to = stageOf(e.to_stage), from = e.from_stage ? stageOf(e.from_stage) : null, prev = events[i + 1];
+        const held = e.at && prev && prev.at ? Math.max(0, Math.round((e.at - prev.at) / 86400000)) : null;
         return (
-          <div key={i} style={styles.histRow}>
+          <div key={e.event_id || i} style={styles.histRow}>
             <span style={{ ...styles.histDot, background: to.color }} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={styles.histMain}>
                 {from && <span style={styles.histFrom}>{from.label}</span>}
                 {from && <span style={styles.histArrow}>←</span>}
-                <span style={{ ...styles.histTo, color: to.color }}>{to.label}</span>
+                <span style={{ ...styles.histTo, color: to.text }}>{to.label}</span>
               </div>
               <div style={styles.histMeta}>
-                {e.changed_at || "—"}
-                {e.changed_by ? ` · ${e.changed_by}` : ""}
-                {held != null ? ` · אחרי ${held} ימים` : ""}
+                {e.at ? `${fmtDMY(e.at)} ${String(e.at.getHours()).padStart(2, "0")}:${String(e.at.getMinutes()).padStart(2, "0")}` : (e.changed_at || "")}
+                {e.changed_by ? ` · ${ownerLabel(e.changed_by, userRows)}` : ""}
+                {held > 0 ? ` · אחרי ${daysText(held)}` : ""}
               </div>
             </div>
           </div>
         );
       })}
+      <div style={styles.histRow}>
+        <span style={{ ...styles.histDot, background: "#CBD5E1" }} />
+        <div style={styles.histMeta}>{born ? `נכנס למערכת ב-${fmtDMY(born)}` : "נכנס למערכת"}{events.length === 0 ? ". מאז לא נרשם מעבר שלב" : ""}</div>
+      </div>
     </div>
   );
 }
 
 // ============ Drawer ============
-function LeadDrawer({ lead, onClose, onMove, onSave, onRequestDelete, session, owners = [], onSaveTasks, onNotify }) {
-  const isMobile = useIsMobile();
-  // viewer (and anyone not on the roster) reads but does not write; deleting is
-  // an admin action, per the role descriptions in ROLES.
-  const { canEdit, isAdmin } = useUsers();
-  const [maximized, setMaximized] = useState(false);
-  // Every field saves in place, so the only work a stray click could lose is a
-  // half-typed investment split; closing asks first in that case.
-  const [invDirty, setInvDirty] = useState(false);
-  const [confirmClose, setConfirmClose] = useState(false);
-  const drawerStyle = { ...styles.drawer, ...(maximized ? styles.drawerMax : {}) };
-  const drawerClass = `lead-drawer${maximized ? " lead-drawer-max" : ""}`;
-  const MaximizeBtn = () => (!isMobile ? (
-    <button style={styles.iconBtn} onClick={() => setMaximized((m) => !m)} title={maximized ? "כיווץ לתצוגה רגילה" : "הגדלה למסך מלא"}>
-      {maximized ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-    </button>
-  ) : null);
-  const st = stageOf(lead.stage);
-  const isInterested = lead.stage === "interested";
-  const isLost = lead.stage === "lost";
-  const requestClose = () => { if (invDirty) setConfirmClose(true); else onClose(); };
+// A section that opens and closes. Closed, its title line still tells what's in
+// it. What someone opened stays open as they go from lead to lead.
+const foldMemory = {};
+function Fold({ id, title, summary, children, open: start, forceOpen }) {
+  const [open, setOpen] = useState(foldMemory[id] != null ? foldMemory[id] : !!start);
+  const isOpen = forceOpen || open;
+  return (
+    <section style={styles.fold}>
+      <button type="button" style={{ ...styles.foldHead, cursor: forceOpen ? "default" : "pointer" }} aria-expanded={isOpen} disabled={forceOpen}
+        onClick={() => { foldMemory[id] = !open; setOpen(!open); }}>
+        <span style={styles.foldTitle}>{title}</span>
+        {!isOpen && summary && <span style={styles.foldSummary}>{summary}</span>}
+        {!forceOpen && <ChevronDown size={18} color={KAPPA.sub} style={{ marginInlineStart: "auto", flexShrink: 0, transform: isOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }} />}
+      </button>
+      {isOpen && <div style={styles.foldBody}>{children}</div>}
+    </section>
+  );
+}
+const joinBits = (bits) => bits.filter(Boolean).map((x, i) => <React.Fragment key={i}>{i > 0 && " · "}<bdi>{x}</bdi></React.Fragment>);
 
-  // Esc closes the drawer (with the same unsaved-investments guard).
+function LeadDrawer({ lead, onClose, guard, onMove, onSave, onChangeTasks, onRequestDelete, onOpenJourney, session, myName, owners = [], work, flash }) {
+  const isMobile = useIsMobile();
+  // viewer reads but does not write; deleting is an admin action, per ROLES.
+  const { canEdit, isAdmin, rows: userRows } = useUsers();
+  const [maximized, setMaximized] = useState(false);
+  // Every field saves in place, so what a stray click could lose is only what
+  // is still being typed: a note, a task, an investment split, a transcript.
+  const [dirty, setDirty] = useState({});
+  const mark = useCallback((what, on) => setDirty((d) => (!!d[what] === !!on ? d : { ...d, [what]: !!on })), []);
+  const unsaved = Object.keys(dirty).filter((k) => dirty[k]);
+  const [asking, setAsking] = useState(false);
+  const requestClose = () => { if (unsaved.length) setAsking(true); else onClose(); };
   useEffect(() => {
-    const onKey = (e) => {
-      if (e.key !== "Escape") return;
-      if (confirmClose) { setConfirmClose(false); return; }
-      requestClose();
-    };
+    guard.current = () => { if (!unsaved.length) return true; setAsking(true); return false; };
+    return () => { guard.current = null; };
+  });
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") requestClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  const saveField = (patch) => onSave({ ...lead, ...patch });
-  const saveReason = (reason) => onSave({ ...lead, lost_reason: reason });
+  const st = stageOf(lead.stage), wide = maximized && !isMobile;
+  const save = (patch, opts) => onSave(lead.id, patch, opts);
+  const j = journeyState(lead);
+  const meeting = parseDMY(lead.meeting_date);
 
-  // ---------- VIEW MODE ----------
-  return (
-    <div style={styles.overlay} onClick={requestClose}>
-      <div style={drawerStyle} className={drawerClass} role="dialog" aria-modal="true" aria-label={`כרטיס ליד — ${lead.name}`} onClick={(e) => e.stopPropagation()}>
-        <div style={styles.drawerHead}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <button style={styles.iconBtn} onClick={requestClose} aria-label="סגור"><X size={20} /></button>
-            <MaximizeBtn />
+  const top = (
+    <div style={styles.cardTop}>
+      <h2 style={styles.drawerName}>
+        {canEdit ? <InlineText value={lead.name} placeholder="שם הליד" inputStyle={styles.drawerNameInput}
+          onCommit={(v) => { if (v && v !== lead.name) save({ name: v }); }} /> : lead.name}
+      </h2>
+      <div style={styles.contactRow}>
+        <ContactPill kind="phone" value={lead.phone ? fmtPhone(lead.phone) : ""} canEdit={canEdit} href={telLink(lead.phone)} onCommit={(v) => save({ phone: v })} />
+        {waLink(lead.phone) && <div style={styles.contactCell}><a href={waLink(lead.phone)} target="_blank" rel="noopener noreferrer" style={styles.contactBtn}><MessageCircle size={16} /><span dir="ltr">WhatsApp</span></a></div>}
+        <ContactPill kind="email" value={lead.email || ""} canEdit={canEdit}
+          href={!lead.email ? "" : isMobile ? `mailto:${lead.email}`
+            : `https://mail.google.com/mail/u/${encodeURIComponent(session.email)}/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}`}
+          external={!isMobile} onCommit={(v) => save({ email: v })} />
+      </div>
+      <MarketingEmailButton lead={lead} canEdit={canEdit} onSave={onSave} myName={myName} />
+      <div style={{ marginTop: 18 }}>
+        <div style={styles.detailLabel}>שלב{daysInStage(lead) != null && isInPlay(lead) ? ` · ${daysInStage(lead) === 0 ? "מהיום" : daysText(daysInStage(lead))}` : ""}</div>
+        {!canEdit ? <StageChip stage={st} /> : isMobile ? (
+          <span style={{ ...styles.stagePickWrap, background: st.soft, borderColor: st.color }}>
+            <select style={{ ...styles.stagePick, color: st.text }} value={lead.stage} onChange={(e) => onMove(e.target.value)} aria-label="שלב">
+              {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+            </select>
+            <ChevronDown size={18} color={st.text} style={styles.stagePickArrow} />
+          </span>
+        ) : (
+          <div style={styles.switchBtns}>
+            {STAGES.map((s) => {
+              const on = lead.stage === s.id;
+              return <button key={s.id} onClick={() => onMove(s.id)} aria-pressed={on} style={{ ...styles.switchBtn, background: on ? s.text : s.soft, color: on ? "#fff" : s.text }}>
+                <span>{s.label.split(" ").map((w, i) => <React.Fragment key={i}>{i > 0 && " "}<span style={{ whiteSpace: "nowrap" }}>{w}</span></React.Fragment>)}</span>
+              </button>;
+            })}
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <div style={{ ...styles.chip, background: st.soft, color: st.color }}>{st.label}</div>
-          </div>
-        </div>
-        <div style={{ ...styles.drawerBody, ...(maximized ? { padding: "28px 48px" } : {}) }} className="drawer-body">
-          {(() => {
-            const topBlock = (
-              <div style={styles.drawerTop}>
-                <div style={{ ...styles.avatarLg, background: st.soft, color: st.color }}>{initials(lead.name)}</div>
-                {canEdit ? (
-                  <h2 style={styles.drawerName}>
-                    <InlineText value={lead.name} placeholder="שם הליד" inputStyle={styles.drawerNameInput}
-                      onCommit={(v) => { if (v && v !== lead.name) saveField({ name: v }); }} />
-                  </h2>
-                ) : <h2 style={styles.drawerName}>{lead.name}</h2>}
-                {/* The referrer is edited in the campaign cell below ("מפנה"). */}
-                {lead.referrer && <div style={styles.drawerRef}>הופנה ע"י {lead.referrer}</div>}
-              </div>
-            );
-            const contactBlock = (
-              <div style={styles.contactRow}>
-                <ContactPill kind="phone" value={lead.phone ? fmtPhone(lead.phone) : ""} canEdit={canEdit}
-                  href={lead.phone ? `tel:${fmtPhone(lead.phone)}` : ""}
-                  onCommit={(v) => saveField({ phone: v })} />
-                <ContactPill kind="email" value={lead.email || ""} canEdit={canEdit}
-                  href={!lead.email ? "" : isMobile ? `mailto:${lead.email}`
-                    : `https://mail.google.com/mail/u/arie@kappainv.com/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}`}
-                  external={!isMobile}
-                  onCommit={(v) => saveField({ email: v })} />
-              </div>
-            );
-            const marketingBlock = <MarketingEmailButton lead={lead} session={session} canEdit={canEdit} onSave={onSave} />;
-            const detailBlock = (
-              <div style={styles.detailGrid} className="detail-grid">
-                <OwnerDetail lead={lead} owners={owners} canEdit={canEdit} onSave={onSave} />
-                <LeadCampaignDetail lead={lead} canEdit={canEdit} onSave={onSave} />
-                <AmountDetail lead={lead} canEdit={canEdit} onSave={onSave} />
-                <DateDetail label="מועד פגישה" value={lead.meeting_date || ""} canEdit={canEdit}
-                  onCommit={(v) => onSave({ ...lead, meeting_date: v })} />
-                <DateDetail label="קשר אחרון" value={lead.last_contact || ""} canEdit={canEdit}
-                  onCommit={(v) => onSave({ ...lead, last_contact: v })} />
-                <DateDetail label="שיחה הבאה" value={lead.next_call || ""} highlight={isCallDue(lead)} canEdit={canEdit}
-                  onCommit={(v) => onSave({ ...lead, next_call: v })} />
-              </div>
-            );
-            const reasonBlock = isLost && (
-              <div style={styles.reasonBox}>
-                <div style={styles.summaryLabel}>סיבה</div>
-                <div style={styles.reasonBtns}>
-                  {LOST_REASONS.map((r) => (
-                    <button key={r} onClick={() => saveReason(r)} style={{
-                      ...styles.reasonBtn,
-                      background: lead.lost_reason === r ? ARCHIVE_COLOR : "#F1F5F9",
-                      color: lead.lost_reason === r ? "#fff" : KAPPA.graphite,
-                    }}>{r}</button>
-                  ))}
-                </div>
-              </div>
-            );
-            const notesBlock = <SummaryNotes lead={lead} onSave={onSave} canEdit={canEdit} />;
-            const investBlock = canEdit
-              ? <InvestmentsInline lead={lead} onSave={onSave} onDirty={setInvDirty} />
-              : <InvestmentsView lead={lead} />;
-            const historyBlock = <StageHistory lead={lead} />;
-            const tasksBlock = <TasksBlock lead={lead} owners={owners} session={session} onSaveTasks={onSaveTasks} onNotify={onNotify} />;
-            const meetingBlock = <MeetingAISummary lead={lead} onSave={onSave} />;
-            const journeyBlock = isInterested && (
-              <div style={styles.journeyPromo} className="journey-promo">
-                <div style={styles.promoHead}><Sparkles size={16} color={KAPPA.teal} /> נמצא במסלול ליווי משקיעים</div>
-                <JourneyBar current={Number(lead.journey_stage) || 0} done={Number(lead.journey_done) || 0} />
-              </div>
-            );
-            const stageSwitchBlock = (
-              <div style={styles.stageSwitch}>
-                <div style={styles.switchLabel}>סטטוס</div>
-                <div style={styles.switchBtns}>
-                  {STAGES.map((s) => (
-                    <button key={s.id} onClick={() => canEdit && onMove(s.id)} disabled={!canEdit}
-                      aria-pressed={lead.stage === s.id} style={{
-                      ...styles.switchBtn,
-                      ...(isMobile ? styles.switchBtnMobile : {}),
-                      background: lead.stage === s.id ? s.color : s.soft,
-                      color: lead.stage === s.id ? "#fff" : s.color,
-                      borderColor: lead.stage === s.id ? "#111827" : "transparent",
-                      cursor: canEdit ? "pointer" : "not-allowed",
-                      opacity: canEdit || lead.stage === s.id ? 1 : 0.55,
-                    }}>{s.label}</button>
-                  ))}
-                </div>
-              </div>
-            );
-            const deleteBlock = isAdmin ? (
-              <div style={styles.dangerZone}>
-                <button style={styles.deleteBtn} onClick={onRequestDelete}>
-                  <Trash2 size={15} /> מחק ליד
-                </button>
-              </div>
-            ) : null;
-            return maximized ? (
-              <div className="drawer-grid-2col">
-                <div>
-                  {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
-                  {investBlock}
-                  {notesBlock}
-                </div>
-                <div>
-                  {tasksBlock}
-                  {meetingBlock}
-                  {historyBlock}
-                  {journeyBlock}
-                  {deleteBlock}
-                </div>
-              </div>
-            ) : (
-              <>
-                {topBlock}{contactBlock}{marketingBlock}{stageSwitchBlock}{reasonBlock}{detailBlock}
-                {investBlock}
-                {notesBlock}
-                {tasksBlock}
-                {meetingBlock}
-                {historyBlock}
-                {journeyBlock}
-                {deleteBlock}
-              </>
-            );
-          })()}
-        </div>
-        {confirmClose && (
-          <div style={styles.confirmOverlay} onClick={(e) => { e.stopPropagation(); setConfirmClose(false); }}>
-            <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-              <div style={{ ...styles.confirmIcon, background: "#FEF3C7" }}><AlertCircle size={26} color="#F59E0B" /></div>
-              <h3 style={styles.confirmTitle}>לצאת בלי לשמור?</h3>
-              <p style={styles.confirmText}>יש שינויים במסלולי ההשקעה שלא נשמרו. אם תצא עכשיו הם יאבדו.</p>
-              <div style={styles.confirmBtns}>
-                <button style={{ ...styles.confirmSecondary, color: "#EF4444" }} onClick={() => { setConfirmClose(false); setInvDirty(false); onClose(); }}>צא בלי לשמור</button>
-              </div>
-              <button style={styles.confirmCancel} onClick={() => setConfirmClose(false)}>המשך לערוך</button>
+        )}
+      </div>
+      {isInPlay(lead) && (
+        <div className="next-row" style={styles.nextRow}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={styles.detailLabel}>השיחה הבאה</div>
+            <div style={{ ...styles.detailValue, display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", color: isCallDue(lead) ? "#B42318" : KAPPA.ink }}>
+              {canEdit ? <InlineDate value={lead.next_call || ""} onCommit={(v) => save({ next_call: v })} placeholder="קבע תאריך" /> : (lead.next_call || "—")}
+              {parseDMY(lead.next_call) && <span style={styles.nextWhen}>{whenText(dayDiff(parseDMY(lead.next_call), startOfToday()))}</span>}
             </div>
           </div>
+          {canEdit && <MainBtn onClick={() => work.onSummary(lead)}>סיכום שיחה</MainBtn>}
+        </div>
+      )}
+      {lead.stage === "lost" && (
+        <div style={{ marginTop: 14 }}>
+          <div style={styles.detailLabel}>למה לא ממשיך</div>
+          {canEdit ? <ReasonPicker value={lead.lost_reason} onPick={(r) => save({ lost_reason: r })} /> : <div style={styles.detailValue}>{lead.lost_reason || "לא נרשמה סיבה"}</div>}
+        </div>
+      )}
+      {(lead.stage === "interested" || inJourney(lead)) && (
+        <div style={styles.journeyPromo}>
+          <div style={styles.promoHead}>
+            <span>{j.state === "idle" ? "הליווי עוד לא התחיל" : j.state === "finished" ? "הליווי הסתיים" : j.state === "ours" ? `התור שלכם: ${JOURNEY_SEND[j.next].todo}` : `מחכים למשקיע ${JOURNEY_WAIT[j.sent]}`}</span>
+            <button style={styles.linkBtn} onClick={onOpenJourney}>למסך הליווי <ArrowLeft size={15} /></button>
+          </div>
+          {j.sent > 0 && <JourneyBar lead={lead} narrow />}
+        </div>
+      )}
+      {lead.stage === "closed" && <ReferralLink name={lead.name} flash={flash} />}
+    </div>
+  );
+  const notes = <SummaryNotes lead={lead} onSave={onSave} canEdit={canEdit} myName={myName} onDirty={(on) => mark("notes", on)} />;
+  const tasks = <TasksBlock lead={lead} owners={owners} session={session} canEdit={canEdit} onChangeTasks={onChangeTasks} onFee={work.onFee} onDirty={(on) => mark("task", on)} />;
+  const details = (
+    <Fold id="details" title="פרטים" forceOpen={wide} summary={joinBits([lead.owner && ownerLabel(lead.owner, userRows), lead.campaign, referrerOf(lead) && `מפנה: ${referrerOf(lead)}`, Number(lead.amount) > 0 && fmtMoney(lead.amount)])}>
+      <div style={styles.detailGrid} className="detail-grid">
+        <OwnerDetail lead={lead} owners={owners} canEdit={canEdit} onSave={onSave} />
+        <LeadCampaignDetail lead={lead} canEdit={canEdit} onSave={onSave} />
+        <ReferrerDetail lead={lead} canEdit={canEdit} onSave={onSave} onFee={work.onFee} />
+        <AmountDetail lead={lead} canEdit={canEdit} onSave={onSave} />
+        <DateDetail label="קשר אחרון" value={lead.last_contact || ""} canEdit={canEdit} onCommit={(v) => save({ last_contact: v })} />
+        <TextDetail label="איש קשר נוסף" value={lead.contact2_name} placeholder="הוסף שם" canEdit={canEdit} onCommit={(v) => save({ contact2_name: v })}>
+          {(lead.contact2_name || lead.contact2_phone) && (
+            <div style={styles.detailSub}>
+              {canEdit ? <InlineText value={lead.contact2_phone ? fmtPhone(lead.contact2_phone) : ""} placeholder="הוסף טלפון" onCommit={(v) => save({ contact2_phone: v })} /> : fmtPhone(lead.contact2_phone)}
+              <ContactButtons phone={lead.contact2_phone} icons />
+            </div>
+          )}
+        </TextDetail>
+      </div>
+    </Fold>
+  );
+  const meetingFold = (
+    <Fold id="meeting" title="פגישה" forceOpen={wide} summary={joinBits([meeting ? `${fmtDay(meeting)}${lead.meeting_time ? ` ב-${lead.meeting_time}` : ""}` : "לא נקבעה", lead.ai_summary && "יש סיכום"])}>
+      <MeetingTimes lead={lead} canEdit={canEdit} onSave={onSave} session={session} />
+      <MeetingAISummary lead={lead} onSave={onSave} canEdit={canEdit} onDirty={(on) => mark("transcript", on)} />
+    </Fold>
+  );
+  const mixRows = parseInvestments(lead).filter((r) => r.track);
+  const mix = (
+    <Fold id="mix" title="תמהיל השקעה" forceOpen={wide} summary={mixRows.length ? joinBits(mixRows.map((r) => r.track)) : "עוד לא נבחרו מסלולים"}>
+      {canEdit ? <InvestmentsInline lead={lead} onSave={onSave} onDirty={(on) => mark("mix", on)} /> : <InvestmentsView lead={lead} />}
+    </Fold>
+  );
+  const history = <Fold id="history" title="היסטוריית שלבים" forceOpen={wide}><StageHistory lead={lead} /></Fold>;
+  const remove = isAdmin ? (
+    <div style={styles.dangerZone}><button style={styles.deleteBtn} onClick={onRequestDelete}><Trash2 size={16} /> מחק ליד</button></div>
+  ) : null;
+
+  return (
+    <div style={styles.overlay} onClick={requestClose}>
+      <div style={{ ...styles.drawer, ...(wide ? styles.drawerMax : {}) }} className={`lead-drawer${wide ? " lead-drawer-max" : ""}`} role="dialog" aria-modal="true" aria-label={`כרטיס ליד: ${lead.name}`} onClick={(e) => e.stopPropagation()}>
+        <div style={styles.drawerHead}>
+          <button style={styles.iconBtn} onClick={requestClose} aria-label="סגור"><X size={20} /></button>
+          {!isMobile && (
+            <button style={styles.iconBtn} onClick={() => setMaximized((m) => !m)} title={maximized ? "כיווץ לתצוגה רגילה" : "הגדלה למסך מלא"} aria-label={maximized ? "כיווץ" : "הגדלה"}>
+              {maximized ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+            </button>
+          )}
+        </div>
+        <div style={{ ...styles.drawerBody, ...(wide ? { padding: "24px 48px 40px" } : {}) }} className="drawer-body">
+          {wide ? (
+            <>
+              {top}
+              <div className="drawer-grid-2col">
+                <div>{notes}{tasks}{meetingFold}</div>
+                <div>{details}{mix}{history}{remove}</div>
+              </div>
+            </>
+          ) : <>{top}{notes}{tasks}{details}{mix}{meetingFold}{history}{remove}</>}
+        </div>
+        {asking && (
+          <LeavePrompt what={`יש כאן ${unsaved.map((k) => ({ notes: "הערה", task: "משימה", mix: "חלוקה למסלולים", transcript: "תמלול" }[k])).join(", ")} שעוד לא נשמרו.`}
+            onStay={() => setAsking(false)} onLeave={() => { setAsking(false); setDirty({}); guard.current = null; onClose(); }} />
         )}
       </div>
     </div>
   );
 }
-const ARCHIVE_COLOR = "#94A3B8";
+// The personal link a closed investor can pass on. Whoever fills in the form
+// arrives with this investor already written down as the referrer.
+const referLink = (name) => `${window.location.origin}/refer${name ? `?ref=${encodeURIComponent(name)}` : ""}`;
+function ReferralLink({ name, flash }) {
+  const url = referLink(name);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(url); flash("קישור ההפניה הועתק"); }
+    catch { window.prompt("העתק את הקישור:", url); }
+  };
+  return (
+    <button type="button" style={styles.referBtn} onClick={copy} title={url}>
+      <Copy size={16} /> {name ? "העתק קישור הפניה אישי" : "העתק קישור לטופס ההפניה"}
+    </button>
+  );
+}
+
 // "גובה השקעה" in the lead card, typed right here. When the money is split
 // across tracks, a new total keeps each track's percentage (see
 // setAllocationTotal). Accepts 100000, 100,000, $100K or 1.5M.
@@ -4940,13 +5362,17 @@ const parseMoneyInput = (v) => {
   const mult = m[2] === "M" ? 1000000 : m[2] === "K" ? 1000 : 1;
   return Math.round(Number(m[1]) * mult);
 };
-function AmountDetail({ lead, canEdit, onSave }) {
+function useBriefError() {
   const [err, setErr] = useState("");
   useEffect(() => {
     if (!err) return undefined;
     const t = setTimeout(() => setErr(""), 5000);
     return () => clearTimeout(t);
   }, [err]);
+  return [err, setErr];
+}
+function AmountDetail({ lead, canEdit, onSave }) {
+  const [err, setErr] = useBriefError();
   const label = "גובה השקעה";
   if (!canEdit) return <Detail label={label} value={fmtMoney(lead.amount)} />;
   const alloc = allocationFromLead(lead);
@@ -4956,41 +5382,51 @@ function AmountDetail({ lead, canEdit, onSave }) {
     const n = parseMoneyInput(v);
     if (isNaN(n)) { setErr("סכום לא תקין, לא נשמר"); return; }
     if (n === (Number(lead.amount) || 0)) return;
-    if (!tracked.length) { onSave({ ...lead, amount: n || "" }); return; }
-    if (!n) { setErr("יש כסף במסלולים, אז הסכום לא נמחק. אפשר לנקות אותם בתמהיל"); return; }
+    if (!tracked.length) { onSave(lead.id, { amount: n || "" }); return; }
+    if (!n) { setErr("יש כסף במסלולים, ולכן הסכום לא נמחק. אפשר לנקות אותם בתמהיל"); return; }
     const payload = allocationPayload(setAllocationTotal(alloc, n));
     if (!payload) { setErr("המסלולים גבוהים מהסכום, לא נשמר"); return; }
-    onSave({ ...lead, ...payload });
+    onSave(lead.id, payload);
   };
   return (
     <div style={styles.detail}>
       <div style={styles.detailLabel}>{label}</div>
-      <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
+      <div style={styles.detailValue}>
         <InlineText value={Number(lead.amount) ? fmtMoney(lead.amount) : ""} placeholder="הזן סכום" onCommit={commit} />
       </div>
       {tracked.length > 0 && (
         <div style={styles.detailSub}>
-          מחולק ל-{tracked.length} {tracked.length === 1 ? "מסלול" : "מסלולים"}{st.state === "under" ? ` · ${fmtMoney(st.diff)} לא שויכו` : ""}
+          <span>{tracked.length === 1 ? <>ב-<bdi>{tracked[0].track}</bdi></> : `מחולק ל-${tracked.length} מסלולים`}{st.state === "under" ? ` · ${fmtMoney(st.diff)} לא שויכו` : ""}</span>
         </div>
       )}
       {err && <div style={{ ...styles.contactErr, textAlign: "inherit" }}>{err}</div>}
     </div>
   );
 }
-function Detail({ label, value, highlight }) {
+function Detail({ label, value }) {
   return (
     <div style={styles.detail}>
       <div style={styles.detailLabel}>{label}</div>
-      <div style={{ ...styles.detailValue, color: highlight ? "#EF4444" : KAPPA.ink }}>{value}</div>
+      <div style={styles.detailValue}>{value}</div>
+    </div>
+  );
+}
+function TextDetail({ label, value, placeholder, canEdit, onCommit, children }) {
+  const cur = String(value || "").trim();
+  return (
+    <div style={styles.detail}>
+      <div style={styles.detailLabel}>{label}</div>
+      <div style={styles.detailValue}>{canEdit ? <InlineText value={cur} placeholder={placeholder} onCommit={(v) => { if (v !== cur) onCommit(v); }} /> : (cur || "—")}</div>
+      {children}
     </div>
   );
 }
 // A date detail in the lead card that can be changed in place (see InlineDate).
-function DateDetail({ label, value, highlight, canEdit, onCommit }) {
+function DateDetail({ label, value, canEdit, onCommit }) {
   return (
     <div style={styles.detail}>
       <div style={styles.detailLabel}>{label}</div>
-      <div style={{ ...styles.detailValue, color: highlight ? "#EF4444" : KAPPA.ink }}>
+      <div style={styles.detailValue}>
         {canEdit
           ? <InlineDate value={value} onCommit={onCommit} placeholder="קבע תאריך" inputStyle={{ width: "100%", minWidth: 0 }} />
           : (value || "—")}
@@ -4998,52 +5434,69 @@ function DateDetail({ label, value, highlight, canEdit, onCommit }) {
     </div>
   );
 }
+// The meeting: a day, an hour, and a ready event for the signed-in person's
+// Google calendar (an hour long, on Israel time).
+function MeetingTimes({ lead, canEdit, onSave, session }) {
+  const d = parseDMY(lead.meeting_date);
+  const time = /^\d{2}:\d{2}$/.test(String(lead.meeting_time || "")) ? lead.meeting_time : "";
+  const p = (n) => String(n).padStart(2, "0");
+  const day = (x) => `${x.getFullYear()}${p(x.getMonth() + 1)}${p(x.getDate())}`;
+  let when = "";
+  if (d && time) {
+    const [h, m] = time.split(":").map(Number);
+    const from = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m), to = new Date(from.getTime() + 3600000);
+    const stamp = (x) => `${day(x)}T${p(x.getHours())}${p(x.getMinutes())}00`;
+    when = `${stamp(from)}/${stamp(to)}`;
+  } else if (d) when = `${day(d)}/${day(addDays(d, 1))}`;
+  const link = when && `https://calendar.google.com/calendar/render?${new URLSearchParams({
+    action: "TEMPLATE", text: `פגישה עם ${lead.name}`, dates: when, ctz: "Asia/Jerusalem", authuser: session.email,
+    details: [lead.phone && `טלפון: ${fmtPhone(lead.phone)}`, `הליד ב-CRM: ${window.location.origin}/?view=pipeline&lead=${lead.id}`].filter(Boolean).join("\n"),
+  })}`;
+  return (
+    <div style={{ ...styles.detailGrid, marginBottom: 14 }} className="detail-grid">
+      <DateDetail label="מועד הפגישה" value={lead.meeting_date || ""} canEdit={canEdit} onCommit={(v) => onSave(lead.id, { meeting_date: v })} />
+      <div style={styles.detail}>
+        <div style={styles.detailLabel}>שעה</div>
+        <div style={styles.detailValue}>
+          {canEdit ? <input type="time" dir="ltr" style={styles.timeInput} defaultValue={time} key={time} aria-label="שעת הפגישה"
+            onBlur={(e) => { if (e.target.value !== time) onSave(lead.id, { meeting_time: e.target.value }); }} /> : (time || "—")}
+        </div>
+      </div>
+      {link && <a href={link} target="_blank" rel="noopener noreferrer" style={{ ...styles.workBtn, alignSelf: "end" }}><CalendarPlus size={17} /> הוסף ליומן Google</a>}
+    </div>
+  );
+}
 
-// Campaign (and, for referrals, who referred) changeable in place from the lead
-// card. Listed campaigns come from a select dressed as text; "אחר…" swaps in a
-// text box whose content becomes the stored campaign, as in the edit form.
-// Choosing "הפניה" on a lead with no referrer opens the referrer box straight
-// away, since a referral without a name is the one thing worth prompting for.
+// Campaign, changeable in place from the lead card. Listed campaigns come from a
+// select dressed as text; "אחר…" swaps in a text box whose content becomes the
+// stored campaign.
 function LeadCampaignDetail({ lead, canEdit, onSave }) {
   const { active, all } = useCampaigns();
   const value = String(lead.campaign || "").trim();
-  const referrer = String(lead.referrer || "").trim();
   const [typingOther, setTypingOther] = useState(false);
-  const [refOpen, setRefOpen] = useState(false);
   const known = active.slice();
   if (value && all.includes(value) && !known.includes(value)) known.push(value);
   const isCustom = !!value && !known.includes(value);
-  const isReferral = value === REFERRAL_CAMPAIGN;
-
-  if (!canEdit) {
-    return (
-      <div style={styles.detail}>
-        <div style={styles.detailLabel}>קמפיין</div>
-        <div style={{ ...styles.detailValue, color: KAPPA.ink }}>{value || "—"}</div>
-        {isReferral && referrer && <div style={styles.detailSub}>מפנה: {referrer}</div>}
-      </div>
-    );
-  }
+  if (!canEdit) return <Detail label="קמפיין" value={value || "—"} />;
   return (
     <div style={styles.detail}>
       <div style={styles.detailLabel}>קמפיין</div>
-      <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
+      <div style={styles.detailValue}>
         {typingOther ? (
-          <InlineText value={isCustom ? value : ""} placeholder="שם הקמפיין…" startOpen
-            onCommit={(v) => { setTypingOther(false); if (v && v !== value) onSave({ ...lead, campaign: v }); }}
+          <InlineText value={isCustom ? value : ""} placeholder="שם הקמפיין" startOpen
+            onCommit={(v) => { setTypingOther(false); if (v && v !== value) onSave(lead.id, { campaign: v }); }}
             onCancel={() => setTypingOther(false)} />
         ) : (
-          <span className="inline-date" style={styles.inlineSelectWrap} title="לחץ לבחירת קמפיין — נשמר מיד">
+          <span className="inline-date" style={styles.inlineSelectWrap} title="לחץ לבחירת קמפיין. נשמר מיד">
             <select
-              style={{ ...styles.inlineSelect, color: value ? KAPPA.ink : "#94A3B8", fontWeight: value ? 700 : 500 }}
+              style={{ ...styles.inlineSelect, color: value ? KAPPA.ink : KAPPA.sub, fontWeight: value ? 700 : 500 }}
               value={isCustom ? "__custom" : value}
               aria-label="קמפיין"
               onChange={(e) => {
                 const v = e.target.value;
                 if (v === "__other") { setTypingOther(true); return; }
                 if (v === "__custom" || v === value) return;
-                onSave({ ...lead, campaign: v });
-                if (v === REFERRAL_CAMPAIGN && !referrer) setRefOpen(true);
+                onSave(lead.id, { campaign: v });
               }}>
               {!value && <option value="">בחר קמפיין</option>}
               {known.map((c) => <option key={c} value={c}>{c}</option>)}
@@ -5054,15 +5507,30 @@ function LeadCampaignDetail({ lead, canEdit, onSave }) {
           </span>
         )}
       </div>
-      {/* Shown on every lead so a referrer can be added whatever the campaign. */}
-      {(
-        <div style={styles.detailSub}>
-          <span style={{ flexShrink: 0 }}>מפנה:</span>
-          <InlineText value={referrer} placeholder="הוסף" startOpen={refOpen}
-            onCommit={(v) => { setRefOpen(false); if (v !== referrer) onSave({ ...lead, referrer: v }); }}
-            onCancel={() => setRefOpen(false)} />
-        </div>
-      )}
+    </div>
+  );
+}
+// Who referred the lead, and beside the name whether a fee is due to them. Not
+// every referrer is paid, so nothing is assumed until someone marks it.
+function ReferrerDetail({ lead, canEdit, onSave, onFee }) {
+  const who = referrerOf(lead), mark = feeMark(lead);
+  return (
+    <TextDetail label="מפנה" value={who} placeholder="הוסף מפנה" canEdit={canEdit} onCommit={(v) => onSave(lead.id, { referrer: v })}>
+      {(who || mark) && (canEdit
+        ? <FeeMark value={mark} onPick={(m) => { if (m !== mark) onFee(lead, m); }} />
+        : <div style={styles.detailSub}>{mark === FEE_YES ? "מגיעים דמי הפניה" : mark === FEE_NO ? "לא מגיעים דמי הפניה" : "דמי הפניה: עוד לא הוחלט"}</div>)}
+    </TextDetail>
+  );
+}
+function FeeMark({ value, onPick }) {
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ ...styles.detailSub, marginBottom: 5 }}>מגיעים לו דמי הפניה?</div>
+      <div style={styles.feeRow} role="radiogroup" aria-label="מגיעים דמי הפניה">
+        {[[FEE_YES, "כן"], [FEE_NO, "לא"], ["", "לא הוחלט"]].map(([v, label]) => (
+          <button key={label} type="button" role="radio" aria-checked={value === v} onClick={() => onPick(v)} style={{ ...styles.feeBtn, ...(value === v ? styles.feeBtnOn : {}) }}>{label}</button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -5101,7 +5569,7 @@ function InlineText({ value, placeholder = "—", onCommit, onCancel, startOpen,
   );
 }
 
-// The lead's owner, shown by name and changeable in place: a native select
+// The person in charge of the lead ("אחראי"), shown by name and changeable in place: a native select
 // dressed as plain text, saved the moment a different person is picked (the
 // regular update path, so the "owner changed" notification still fires).
 function OwnerDetail({ lead, owners, canEdit, onSave }) {
@@ -5110,16 +5578,16 @@ function OwnerDetail({ lead, owners, canEdit, onSave }) {
   const list = !value || owners.some((o) => o.toLowerCase() === value.toLowerCase()) ? owners : owners.concat([value]);
   return (
     <div style={styles.detail}>
-      <div style={styles.detailLabel}>בעלים</div>
+      <div style={styles.detailLabel}>אחראי</div>
       <div style={{ ...styles.detailValue, color: KAPPA.ink }}>
         {canEdit ? (
-          <span className="inline-date" style={styles.inlineSelectWrap} title="לחץ לבחירת בעלים — נשמר מיד">
+          <span className="inline-date" style={styles.inlineSelectWrap} title="לחץ לבחירת אחראי. נשמר מיד">
             <select
               style={{ ...styles.inlineSelect, color: value ? KAPPA.ink : "#94A3B8", fontWeight: value ? 700 : 500 }}
               value={list.find((o) => o.toLowerCase() === value.toLowerCase()) || ""}
-              aria-label="בעלים"
-              onChange={(e) => { const v = e.target.value; if (v !== value) onSave({ ...lead, owner: v }); }}>
-              <option value="">ללא בעלים</option>
+              aria-label="אחראי על הליד"
+              onChange={(e) => { const v = e.target.value; if (v !== value) onSave(lead.id, { owner: v }); }}>
+              <option value="">בלי אחראי</option>
               {list.map((o) => <option key={o} value={o}>{ownerLabel(o, userRows)}</option>)}
             </select>
             <ChevronDown size={14} className="inline-date-icon" style={styles.inlineSelectChevron} />
@@ -5207,87 +5675,88 @@ function InlineDate({ value, onCommit, placeholder = "—", inputStyle, disabled
   );
 }
 
-// Notes are append-only: existing history stays as read-only text, and a new
-// entry (dated) is added at the end and saved immediately — no need to open
-// the full edit drawer just to jot something down.
-function SummaryNotes({ lead, onSave, canEdit }) {
+// The lead's notes: newest first, each with its date and who wrote it. A new
+// note is saved on its own, without opening any form.
+function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
+  const isMobile = useIsMobile();
   const entries = useMemo(() => noteEntries(lead.summary), [lead.summary]);
   const [draft, setDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  // Index (in the newest-first list) of the note being edited, and its text.
-  const [editIdx, setEditIdx] = useState(-1);
-  const [editText, setEditText] = useState("");
-  useEffect(() => { setEditIdx(-1); }, [lead.id]);
+  const [failed, setFailed] = useState(false);
+  const [all, setAll] = useState(false);
+  // The note being edited is held by its full stored text, so an edit always
+  // lands on the right note even if others were added meanwhile.
+  const [editing, setEditing] = useState(null); // { raw, text }
+  const dirty = draft.trim() !== "" || !!(editing && editing.text.trim() !== (entries.find((n) => n.raw === editing.raw) || {}).text);
+  useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const addNote = async () => {
     const text = draft.trim();
     if (!text || saving) return;
     setSaving(true);
-    const stamp = todayStr();
-    const entry = `[${stamp}] ${text}`;
-    const merged = lead.summary ? `${lead.summary}\n${entry}` : entry;
-    try {
-      await onSave({ ...lead, summary: merged });
-      setDraft("");
-    } finally {
-      setSaving(false);
-    }
+    setFailed(false);
+    const raw = newNote(text, myName);
+    // While it's saving the text waits in the box; it leaves only once the
+    // server has it, so a failed save loses nothing.
+    const ok = await onSave(lead.id, (l) => ({ summary: withNote(l.summary, raw) }), { quiet: true });
+    setSaving(false);
+    if (ok) setDraft(""); else setFailed(true);
   };
-  // The summary is stored one note per line, oldest first; rebuild it from the
-  // newest-first list after an edit or delete. A note keeps its original date.
-  const writeEntries = (list) => onSave({
-    ...lead,
-    summary: [...list].reverse().map((n) => (n.date ? `[${n.date}] ${n.text}` : n.text)).join("\n"),
-  });
-  const saveEdit = async () => {
-    const text = editText.replace(/\s*\n\s*/g, " ").trim();
-    if (!text || saving) return;
-    setSaving(true);
-    try {
-      await writeEntries(entries.map((n, i) => (i === editIdx ? { ...n, text } : n)));
-      setEditIdx(-1);
-    } finally {
-      setSaving(false);
-    }
-  };
-  const deleteNote = async () => {
+  const change = async (fn) => {
     if (saving) return;
     setSaving(true);
-    try {
-      await writeEntries(entries.filter((_, i) => i !== editIdx));
-      setEditIdx(-1);
-    } finally {
-      setSaving(false);
-    }
+    const ok = await onSave(lead.id, (l) => ({ summary: fn(parseNotes(l.summary)).map((n) => (typeof n === "string" ? n : n.raw)).join("\n") }));
+    setSaving(false);
+    if (ok) setEditing(null);
+  };
+  const saveEdit = () => {
+    if (!editing.text.trim()) return;
+    change((ns) => ns.map((n) => (n.raw === editing.raw ? noteRaw({ ...n, text: noteBody(editing.text) }) : n)));
+  };
+  const shown = all ? entries : entries.slice(0, 4);
+  const enterSaves = (fn) => (e) => {
+    // On a phone Enter is the only way to start a new line, so there it does.
+    if (e.key === "Enter" && !e.shiftKey && !isMobile) { e.preventDefault(); fn(); }
   };
   return (
-    <div style={styles.summaryBox}>
-      <div style={styles.summaryLabel}>הערות</div>
+    <div style={styles.block}>
+      <h3 style={styles.blockTitle}>הערות</h3>
+      {canEdit && (
+        <div style={{ marginBottom: entries.length ? 14 : 0 }}>
+          <textarea
+            style={{ ...styles.input, minHeight: draft ? 84 : 48, resize: "vertical", lineHeight: 1.5, ...(failed ? { borderColor: "#B42318" } : {}) }}
+            placeholder="הוסף הערה…" aria-label="הערה חדשה" value={draft} readOnly={saving}
+            onChange={(e) => { setDraft(e.target.value); setFailed(false); }}
+            onKeyDown={enterSaves(addNote)}
+          />
+          {failed && <div style={styles.saveFailed}><AlertCircle size={16} style={{ flexShrink: 0 }} /> ההערה לא נשמרה. הטקסט נשאר כאן.</div>}
+          {draft.trim() && <MainBtn style={styles.smallMain} disabled={saving} onClick={addNote}>{saving ? "שומר…" : failed ? "לנסות שוב" : "שמור הערה"}</MainBtn>}
+        </div>
+      )}
+      {!entries.length && !canEdit && <div style={styles.histEmpty}>אין הערות.</div>}
       {entries.length > 0 && (
         <div style={styles.noteList}>
-          {entries.map((n, i) => (
-            <div key={i} style={{ ...styles.noteItem, position: "relative" }}>
-              {n.date && <span style={styles.noteDate}>{n.date}</span>}
-              {editIdx === i ? (
+          {shown.map((n, i) => (
+            <div key={`${n.raw}-${i}`} style={{ ...styles.noteItem, position: "relative" }}>
+              {(n.date || n.by) && <div style={styles.noteDate}>{[n.date, n.by].filter(Boolean).join(" · ")}</div>}
+              {editing && editing.raw === n.raw ? (
                 <>
-                  <textarea style={{ ...styles.summaryAddInput, width: "100%", minHeight: 70 }} value={editText} autoFocus
-                    onChange={(e) => setEditText(e.target.value)}
+                  <textarea style={{ ...styles.input, minHeight: 84, resize: "vertical", lineHeight: 1.5 }} value={editing.text} autoFocus aria-label="עריכת ההערה"
+                    onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); saveEdit(); }
-                      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditIdx(-1); }
+                      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(null); return; }
+                      enterSaves(saveEdit)(e);
                     }} />
                   <div style={styles.noteEditBtns}>
-                    <button style={{ ...styles.summaryAddBtn, opacity: editText.trim() && !saving ? 1 : 0.5 }}
-                      disabled={!editText.trim() || saving} onClick={saveEdit}>{saving ? "שומר…" : "שמור"}</button>
-                    <button style={styles.noteGhostBtn} disabled={saving} onClick={() => setEditIdx(-1)}>ביטול</button>
-                    <button style={{ ...styles.noteGhostBtn, color: "#EF4444", marginInlineStart: "auto" }} disabled={saving} onClick={deleteNote}>מחק הערה</button>
+                    <MainBtn style={styles.smallMain} disabled={!editing.text.trim() || saving} onClick={saveEdit}>{saving ? "שומר…" : "שמור"}</MainBtn>
+                    <button style={styles.noteGhostBtn} disabled={saving} onClick={() => setEditing(null)}>ביטול</button>
+                    <button style={{ ...styles.noteGhostBtn, color: "#B42318", marginInlineStart: "auto" }} disabled={saving} onClick={() => change((ns) => ns.filter((x) => x.raw !== n.raw))}>מחק הערה</button>
                   </div>
                 </>
               ) : (
                 <>
-                  <p style={{ ...styles.noteText, ...(canEdit ? { paddingLeft: 26 } : {}) }}>{n.text}</p>
+                  <p style={{ ...styles.noteText, ...(canEdit ? { paddingLeft: 30 } : {}) }}>{n.text}</p>
                   {canEdit && (
-                    <button type="button" style={styles.noteEditIcon} title="עריכת הערה" aria-label="עריכת הערה"
-                      onClick={() => { setEditIdx(i); setEditText(n.text); }}><Pencil size={13} /></button>
+                    <button type="button" style={styles.noteEditIcon} title="עריכת הערה" aria-label="עריכת הערה" onClick={() => setEditing({ raw: n.raw, text: n.text })}><Pencil size={14} /></button>
                   )}
                 </>
               )}
@@ -5295,77 +5764,7 @@ function SummaryNotes({ lead, onSave, canEdit }) {
           ))}
         </div>
       )}
-      <div style={styles.summaryAddRow}>
-        <textarea
-          style={styles.summaryAddInput}
-          placeholder="הוסף הערה…"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); addNote(); } }}
-        />
-        <button style={{ ...styles.summaryAddBtn, opacity: draft.trim() && !saving ? 1 : 0.5, cursor: draft.trim() && !saving ? "pointer" : "not-allowed" }}
-          disabled={!draft.trim() || saving} onClick={addNote}>
-          {saving ? "שומר…" : "הוסף"}
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// Asked when a lead moves into "מתלבט": when to follow up. Quick picks cover
-// the usual answers; "בעוד שנה" is the way to park a cold lead, which then
-// sinks to the bottom of the column (it is sorted by follow-up date).
-const FOLLOW_UP_PICKS = [
-  { label: "בעוד שבוע", days: 7 },
-  { label: "בעוד שבועיים", days: 14 },
-  { label: "בעוד חודש", months: 1 },
-  { label: "בעוד 3 חודשים", months: 3 },
-  { label: "בעוד שנה", months: 12 },
-];
-function followUpDate(pick) {
-  const d = startOfToday();
-  if (pick.days) d.setDate(d.getDate() + pick.days);
-  if (pick.months) d.setMonth(d.getMonth() + pick.months);
-  return fmtDMY(d);
-}
-function FollowUpPrompt({ lead, initial, onCancel, onConfirm }) {
-  const [date, setDate] = useState(initial || "");
-  useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onCancel(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-  if (!lead) return null;
-  const ok = !!parseDMY(date) && parseDMY(date) >= startOfToday();
-  return (
-    <div style={styles.confirmOverlay} onClick={onCancel}>
-      <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-        <div style={styles.confirmIcon}><CalendarClock size={24} color={stageOf("future").color} /></div>
-        <h3 style={styles.confirmTitle}>מתי לחזור ל{lead.name ? `-${lead.name}` : "ליד"}?</h3>
-        <p style={styles.confirmText}>
-          ליד ב"{stageOf("future").label}" צריך מועד פולו-אפ. ליד קר אפשר לקבוע בעוד שנה, והוא יירד לתחתית העמודה.
-        </p>
-        <div style={styles.followPicks}>
-          {FOLLOW_UP_PICKS.map((pk) => {
-            const v = followUpDate(pk);
-            const on = v === date;
-            return (
-              <button key={pk.label} type="button" onClick={() => setDate(v)}
-                style={{ ...styles.followPick, ...(on ? styles.followPickOn : {}) }}>{pk.label}</button>
-            );
-          })}
-        </div>
-        <input type="date" style={{ ...styles.input, minHeight: 44, marginTop: 10 }}
-          value={dmyToISO(date)} min={dmyToISO(todayStr())}
-          onChange={(e) => setDate(isoToDMY(e.target.value))} aria-label="מועד פולו-אפ" />
-        <div style={{ ...styles.confirmBtns, marginTop: 16 }}>
-          <button style={{ ...styles.confirmPrimary, opacity: ok ? 1 : 0.5, cursor: ok ? "pointer" : "not-allowed" }}
-            disabled={!ok} onClick={() => onConfirm(date)}>
-            {ok ? `העבר ל"${stageOf("future").label}" · ${date}` : "בחר מועד"}
-          </button>
-        </div>
-        <button style={styles.confirmCancel} onClick={onCancel}>ביטול</button>
-      </div>
+      {entries.length > 4 && <button style={styles.callMoreBtn} onClick={() => setAll((v) => !v)}>{all ? "הצג פחות ▲" : `עוד ${countOf(entries.length - 4, "הערה אחת", "הערות")} ▼`}</button>}
     </div>
   );
 }
@@ -5374,97 +5773,58 @@ function FollowUpPrompt({ lead, initial, onCancel, onConfirm }) {
 // and Captain Kappa, from ofer@kappainv.com (n8n: Kappa CRM - Marketing Email).
 // The workflow looks the address up in the Leads sheet by id and records
 // marketing_sent_at / marketing_sent_by on the row; we mirror that locally.
+// Two wordings: one thanks for a call that took place, the other introduces.
 const MARKETING_FROM = "ofer@kappainv.com";
-function MarketingEmailButton({ lead, session, canEdit, onSave }) {
+const hasTalked = (lead) => !!parseDMY(lead.last_contact) || ["meeting", "future", "interested", "closed"].includes(lead.stage)
+  || (!!parseDMY(lead.meeting_date) && parseDMY(lead.meeting_date) <= startOfToday());
+function MarketingEmailButton({ lead, canEdit, onSave, myName }) {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const email = String(lead.email || "").trim();
-  const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+  const [talked, setTalked] = useState(true);
+  const email = String(lead.email || "").trim(), hasEmail = EMAIL_OK.test(email);
   const sentAt = String(lead.marketing_sent_at || "").trim();
-  const sentDay = sentAt.split(" ")[0];
-  const disabled = !canEdit || !hasEmail || sending;
-
-  useEffect(() => { setError(""); setConfirming(false); }, [lead.id]);
-  useEffect(() => {
-    if (!confirming) return undefined;
-    const onKey = (e) => { if (e.key === "Escape" && !sending) setConfirming(false); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [confirming, sending]);
+  if (!canEdit) return sentAt ? <div style={styles.dialogNote}>חומר שיווקי נשלח ב-{sentAt.split(" ")[0]}</div> : null;
 
   const send = async () => {
     if (sending) return;
     setSending(true);
     setError("");
     try {
-      const res = await fetch(API.sendMarketing, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: lead.id, sent_by: (session && (session.name || session.email)) || "" }),
-      });
-      const out = await res.json().catch(() => ({}));
-      if (!res.ok || !out.ok) {
-        throw new Error(out.error === "no_valid_email" ? "בליד אין כתובת מייל תקינה."
-          : out.error === "lead_not_found" ? "הליד לא נמצא בגיליון. רענן את הדף ונסה שוב."
-          : "השליחה נכשלה. נסה שוב, ואם זה חוזר פנה לאריה.");
-      }
+      const out = await callServer(API.sendMarketing, { id: lead.id, sent_by: myName, wording: talked ? "after_call" : "before_call" });
+      if (!out || !out.ok) throw new Error((out && out.error) || "failed");
       setConfirming(false);
-      await onSave(
-        { ...lead, marketing_sent_at: out.sent_at || "", marketing_sent_by: out.sent_by || "" },
-        { message: `החומר השיווקי נשלח ל-${lead.name || email}` },
-      );
+      await onSave(lead.id, { marketing_sent_at: out.sent_at || "", marketing_sent_by: out.sent_by || "" }, { message: `החומר השיווקי נשלח ל${dash(lead.name)}` });
     } catch (e) {
-      setConfirming(false);
-      setError((e && e.message) || "השליחה נכשלה.");
+      setError(e.message === "lead_not_found" ? "הליד לא נמצא בגיליון. רענן את הדף ונסה שוב." : "המייל לא נשלח. נסה שוב, ואם זה חוזר פנה לאריה.");
     } finally {
       setSending(false);
     }
   };
-
-  const title = !hasEmail ? "אין בליד כתובת מייל"
-    : !canEdit ? "אין לך הרשאה לשלוח"
-    : sentAt ? `נשלח ב-${sentAt}${lead.marketing_sent_by ? ` ע״י ${lead.marketing_sent_by}` : ""} · לחיצה לשליחה חוזרת`
-    : `שליחת המצגת וקישורים לאתר ולקפטן קאפה מ-${MARKETING_FROM}`;
-
   return (
-    <div style={styles.marketingWrap}>
-      <button
-        type="button"
-        style={{
-          ...styles.marketingBtn,
-          ...(sentAt ? styles.marketingBtnSent : {}),
-          opacity: disabled ? 0.5 : 1,
-          cursor: disabled ? "not-allowed" : "pointer",
-        }}
-        disabled={disabled}
-        title={title}
-        onClick={() => { setError(""); setConfirming(true); }}
-      >
-        {sending ? "שולח…" : sentAt
-          ? <><CheckCircle2 size={16} /> חומר שיווקי נשלח · {sentDay}</>
-          : <><Send size={16} /> שליחת חומר שיווקי</>}
+    <div style={{ marginTop: 10 }}>
+      <button type="button" style={{ ...styles.marketingBtn, ...(sentAt ? styles.marketingBtnSent : {}), opacity: hasEmail ? 1 : 0.6, cursor: hasEmail ? "pointer" : "not-allowed" }}
+        disabled={!hasEmail} title={hasEmail ? `המצגת וקישורים לאתר ולקפטן קאפה, מ-${MARKETING_FROM}` : "צריך להוסיף לליד כתובת מייל"}
+        onClick={() => { setError(""); setTalked(hasTalked(lead)); setConfirming(true); }}>
+        {sentAt ? <><CheckCircle2 size={16} /> חומר שיווקי נשלח ב-{sentAt.split(" ")[0]}</> : <><Send size={16} /> {hasEmail ? "שליחת חומר שיווקי" : "חומר שיווקי: חסרה כתובת מייל"}</>}
       </button>
-      {!hasEmail && <div style={styles.marketingHint}>כדי לשלוח חומר שיווקי צריך להוסיף לליד כתובת מייל.</div>}
-      {error && <div style={styles.aiSummaryError}>{error}</div>}
-
       {confirming && (
-        <div style={styles.confirmOverlay} onClick={() => !sending && setConfirming(false)}>
-          <div style={styles.confirmBox} onClick={(e) => e.stopPropagation()}>
-            <div style={styles.confirmIcon}><Send size={24} color={KAPPA.teal} /></div>
-            <h3 style={styles.confirmTitle}>שליחת חומר שיווקי ל{lead.name ? `-${lead.name}` : "ליד"}</h3>
-            <p style={styles.confirmText}>
-              המייל יישלח מ-<span dir="ltr">{MARKETING_FROM}</span> אל <span dir="ltr">{email}</span>,
-              עם המצגת מצורפת וקישורים לאתר קאפה ולקפטן קאפה.
-              {sentAt && <><br /><b>שים לב:</b> החומר כבר נשלח לליד הזה ב-{sentAt}.</>}
-            </p>
-            <div style={styles.confirmBtns}>
-              <button style={{ ...styles.confirmPrimary, opacity: sending ? 0.6 : 1 }} disabled={sending} onClick={send}>
-                {sending ? "שולח…" : sentAt ? "שלח שוב" : "שלח"}
-              </button>
-            </div>
-            <button style={styles.confirmCancel} disabled={sending} onClick={() => setConfirming(false)}>ביטול</button>
+        <Dialog title={`חומר שיווקי ל${dash(lead.name)}`} sub={<>מעופר אל <bdi dir="ltr">{email}</bdi></>} busy={sending} onClose={() => setConfirming(false)}>
+          <p style={styles.dialogText}>המצגת מצורפת למייל, עם קישורים לאתר ולקפטן קאפה.</p>
+          {sentAt && <div style={{ ...styles.dupBox, marginBottom: 12 }}><AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} /><div>החומר כבר נשלח לליד הזה ב-{sentAt}.</div></div>}
+          <div style={styles.dialogLabel}>איך המייל נפתח</div>
+          <div style={styles.segRow} role="radiogroup" aria-label="נוסח המייל">
+            {[[true, "כבר דיברנו"], [false, "עוד לא דיברנו"]].map(([v, label]) => (
+              <button key={label} type="button" role="radio" aria-checked={talked === v} onClick={() => setTalked(v)} style={{ ...styles.segBtn, ...(talked === v ? styles.segBtnOn : {}) }}>{label}</button>
+            ))}
           </div>
-        </div>
+          <div style={styles.dialogNote}>{talked ? "\"תודה על השיחה, היה נעים להכיר. כפי שסיכמנו, אני שולח לך כמה חומרים\"" : "\"אני עופר מקבוצת קאפה. לפני שנדבר, אני שולח לך כמה חומרים\""}</div>
+          {error && <div style={styles.saveFailed}><AlertCircle size={16} style={{ flexShrink: 0 }} /> {error}</div>}
+          <div style={styles.dialogBtns}>
+            <MainBtn disabled={sending} onClick={send}>{sending ? "שולח…" : sentAt ? "שלח שוב" : "שלח"}</MainBtn>
+            <SideBtn disabled={sending} onClick={() => setConfirming(false)}>ביטול</SideBtn>
+          </div>
+        </Dialog>
       )}
     </div>
   );
@@ -5473,190 +5833,169 @@ function MarketingEmailButton({ lead, session, canEdit, onSave }) {
 // Two ways in: paste a link to the Google Meet "Take notes for me" doc
 // (for reference — Google doesn't expose an API to fetch its content), or
 // paste the transcript/notes text itself and have AI condense it. The link
-// and the AI summary are saved as their own fields, separate from the
-// manual notes log above.
-function MeetingAISummary({ lead, onSave }) {
+// and the AI summary are saved as their own fields, separate from the notes.
+function MeetingAISummary({ lead, onSave, canEdit, onDirty }) {
   const [link, setLink] = useState(lead.meeting_link || "");
   const [transcript, setTranscript] = useState(lead.transcript_text || "");
   const [summarizing, setSummarizing] = useState(false);
   const [error, setError] = useState("");
-  const linkFocusedRef = useRef(false);
-
-  useEffect(() => { if (!linkFocusedRef.current) setLink(lead.meeting_link || ""); }, [lead.meeting_link]);
-  useEffect(() => { setTranscript(lead.transcript_text || ""); }, [lead.id]);
-
-  const saveLink = async () => {
-    if (link === (lead.meeting_link || "")) return;
-    await onSave({ ...lead, meeting_link: link });
-  };
-
+  const typingLink = useRef(false);
+  useEffect(() => { if (!typingLink.current) setLink(lead.meeting_link || ""); }, [lead.meeting_link]);
+  const dirty = transcript.trim() !== String(lead.transcript_text || "").trim();
+  useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const summarize = async () => {
     const text = transcript.trim();
     if (!text || summarizing) return;
     setSummarizing(true);
     setError("");
     try {
-      const res = await fetch(API.summarize, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
-      });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      const summary = (data.summary || "").trim();
+      const summary = String((await callServer(API.summarize, { text })).summary || "").trim();
       if (!summary) throw new Error("empty");
-      await onSave({ ...lead, transcript_text: text, ai_summary: summary });
+      await onSave(lead.id, { transcript_text: text, ai_summary: summary }, { message: "הסיכום מוכן ונשמר" });
     } catch {
-      setError("הסיכום נכשל — נסה שוב, או פנה לתמיכה אם זה חוזר.");
+      setError("הסיכום נכשל. נסה שוב, ואם זה חוזר פנה לאריה.");
     } finally {
       setSummarizing(false);
     }
   };
-
+  const result = lead.ai_summary && (
+    <div style={styles.aiSummaryResult}>
+      <div style={{ ...styles.summaryLabel, color: KAPPA.tealDark }}>סיכום AI</div>
+      <p style={styles.summaryText}>{lead.ai_summary}</p>
+    </div>
+  );
+  const open = lead.meeting_link && (
+    <a href={lead.meeting_link} target="_blank" rel="noopener noreferrer" style={styles.meetingLinkOpen}><ArrowLeft size={14} /> פתח את מסמך הפגישה</a>
+  );
+  if (!canEdit) return <>{open}{result}</>;
   return (
-    <div style={styles.summaryBox}>
-      <div style={styles.summaryLabel}>סיכום פגישה עם AI · Google Meet</div>
-      <Field label="קישור לסיכום השיחה">
-        <input
-          style={styles.input}
-          dir="ltr"
-          placeholder="https://docs.google.com/…"
-          value={link}
-          onFocus={() => { linkFocusedRef.current = true; }}
+    <div>
+      {result}
+      <Field label="קישור למסמך של Google Meet">
+        <input style={styles.input} dir="ltr" placeholder="https://docs.google.com/…" value={link}
+          onFocus={() => { typingLink.current = true; }}
           onChange={(e) => setLink(e.target.value)}
-          onBlur={() => { linkFocusedRef.current = false; saveLink(); }}
-        />
+          onBlur={() => { typingLink.current = false; if (link.trim() !== (lead.meeting_link || "")) onSave(lead.id, { meeting_link: link.trim() }); }} />
       </Field>
-      {lead.meeting_link && (
-        <a href={lead.meeting_link} target="_blank" rel="noopener noreferrer" style={styles.meetingLinkOpen}>
-          <ArrowLeft size={14} /> פתח את המסמך
-        </a>
-      )}
-      <div style={{ marginTop: 12 }}>
-        <Field label="תמלול / טקסט לסיכום (הדבק מתוך המסמך)">
-          <textarea
-            style={{ ...styles.input, minHeight: 90, resize: "vertical" }}
-            value={transcript}
-            onChange={(e) => setTranscript(e.target.value)}
-            placeholder="הדבק כאן את הסיכום או התמלול מ-Take notes for me…"
-          />
-        </Field>
-      </div>
-      <button
-        style={{ ...styles.summaryAddBtn, opacity: transcript.trim() && !summarizing ? 1 : 0.5, cursor: transcript.trim() && !summarizing ? "pointer" : "not-allowed", marginTop: 4 }}
-        disabled={!transcript.trim() || summarizing}
-        onClick={summarize}
-      >
-        {summarizing ? "מסכם…" : "סכם עם AI ✨"}
-      </button>
-      {error && <div style={styles.aiSummaryError}>{error}</div>}
-      {lead.ai_summary && (
-        <div style={styles.aiSummaryResult}>
-          <div style={{ ...styles.summaryLabel, color: KAPPA.tealDark }}>סיכום AI</div>
-          <p style={styles.summaryText}>{lead.ai_summary}</p>
-        </div>
-      )}
+      {open}
+      <Field label="תמלול או סיכום הפגישה, להדבקה">
+        <textarea style={{ ...styles.input, minHeight: 90, resize: "vertical" }} value={transcript} onChange={(e) => setTranscript(e.target.value)} placeholder="הדבק כאן את הטקסט מ-Take notes for me" />
+      </Field>
+      <MainBtn style={styles.smallMain} disabled={!transcript.trim() || summarizing} onClick={summarize}>{summarizing ? "מסכם…" : "סכם עם AI"}</MainBtn>
+      {error && <div style={styles.saveFailed}><AlertCircle size={16} style={{ flexShrink: 0 }} /> {error}</div>}
     </div>
   );
 }
 
 // ============ Add ============
-function AddLead({ onClose, onSave, leads = [], session, owners = [] }) {
-  const { active: activeCampaigns } = useCampaigns();
-  const [f, setF] = useState({
-    name: "", phone: "", email: "", campaign: activeCampaigns[0] || "", referrer: "",
-    stage: "new", summary: "", next_call: "", meeting_date: "", last_contact: "",
+// Made for someone on the phone: a name, a number and where they came from.
+// Everything else waits behind "עוד פרטים" or can be filled in later.
+function AddLead({ onClose, guard, onSave, onOpenLead, leads = [], session, owners = [], myName }) {
+  const blank = {
+    name: "", phone: "", email: "", campaign: "", referrer: "", referral_fee: "", contact2_name: "", contact2_phone: "",
+    stage: "new", next_call: "", meeting_date: "", last_contact: "",
     // Ofer follows up new leads by default (same default as call tasks and the
     // public referral form); falls back to the signed-in user if he isn't an
     // assignable owner here.
     owner: owners.includes(DEFAULT_TASK_OWNER) ? DEFAULT_TASK_OWNER : ((session && session.email) || ""),
-  });
-  const [invAlloc, setInvAlloc] = useState(() => allocationFromRows([], ""));
+  };
+  const [f, setF] = useState(blank);
+  const [note, setNote] = useState("");
+  const [more, setMore] = useState(false);
+  const [alloc, setAlloc] = useState(() => allocationFromRows([], ""));
   const [saving, setSaving] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const dirty = !!note.trim() || Object.keys(blank).some((k) => f[k] !== blank[k]) || allocationStatus(alloc).allocated > 0 || Number(alloc.total) > 0;
+  const requestClose = () => { if (dirty && !saving) setAsking(true); else onClose(); };
   useEffect(() => {
-    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    guard.current = () => { if (!dirty || saving) return true; setAsking(true); return false; };
+    return () => { guard.current = null; };
+  });
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") requestClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
-  const emailOk = !f.email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.trim());
+  });
+  const emailOk = !f.email.trim() || EMAIL_OK.test(f.email.trim());
   const phoneOk = !f.phone.trim() || normPhone(f.phone).length >= 9;
   // Warn (never block) when the phone / email / name already exists — a
   // duplicate lead is the most expensive data-quality mistake to unpick later.
   const dupes = useMemo(() => {
     const phone = normPhone(f.phone), email = normText(f.email), name = normText(f.name);
-    if (!phone && !email && !name) return [];
-    return leads.filter((l) =>
-      (phone.length >= 9 && normPhone(l.phone) === phone) ||
-      (!!email && normText(l.email) === email) ||
-      (name.length > 2 && normText(l.name) === name)
-    ).slice(0, 3);
+    return leads.filter((l) => (phone.length >= 9 && (normPhone(l.phone) === phone || normPhone(l.contact2_phone) === phone))
+      || (!!email && normText(l.email) === email) || (name.length > 2 && normText(l.name) === name)).slice(0, 3);
   }, [leads, f.phone, f.email, f.name]);
-  // A lead created straight into "מתלבט" needs its follow-up date, as on a move.
-  const followUpOk = f.stage !== "future" || !!parseDMY(f.next_call);
-  const mixOk = allocationStatus(invAlloc).state !== "over";
-  const valid = f.name.trim().length > 0 && emailOk && phoneOk && followUpOk && mixOk;
+  const missing = !f.name.trim() ? "חסר שם" : !phoneOk ? "הטלפון לא תקין" : !emailOk ? "המייל לא תקין"
+    : f.stage === "future" && !parseDMY(f.next_call) ? "חסר מועד לשיחה הבאה"
+    : allocationStatus(alloc).state === "over" ? "המסלולים גבוהים מהסכום" : "";
   const submit = async () => {
+    if (missing || saving) return;
     setSaving(true);
-    // Same cleanup/aggregation as the lead editor, so a lead created here
-    // looks and behaves identically to one edited afterwards.
-    const payload = { ...f, ...allocationPayload(invAlloc) };
-    await onSave(payload);
-    setSaving(false);
+    const ok = await onSave({ ...f, name: f.name.trim(), campaign: f.campaign === OTHER ? "" : f.campaign, referral_fee: f.referrer.trim() ? f.referral_fee : "",
+      summary: note.trim() ? newNote(note, myName) : "", ...allocationPayload(alloc) });
+    if (!ok) setSaving(false); // the form stays, with everything that was typed
   };
   return (
-    <div style={styles.overlay} onClick={onClose}>
+    <div style={styles.overlay} onClick={requestClose}>
       <div style={styles.drawer} className="lead-drawer" role="dialog" aria-modal="true" aria-label="ליד חדש" onClick={(e) => e.stopPropagation()}>
         <div style={styles.drawerHead}>
-          <button style={styles.iconBtn} onClick={onClose} aria-label="סגור"><X size={20} /></button>
-          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: KAPPA.ink }}>ליד חדש</h3>
+          <h2 style={{ ...styles.dialogTitle, margin: 0 }}>ליד חדש</h2>
+          <button style={styles.iconBtn} onClick={requestClose} aria-label="סגור"><X size={20} /></button>
         </div>
         <div style={styles.drawerBody} className="drawer-body">
-          <Field label="שם מלא *"><input style={styles.input} value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="שם המתעניין" /></Field>
-          <div style={styles.fieldRow}>
-            <Field label="טלפון">
-              <input style={{ ...styles.input, ...(phoneOk ? {} : styles.inputInvalid) }} value={f.phone} onChange={(e) => set("phone", e.target.value)} dir="ltr" />
-              {!phoneOk && <div style={styles.fieldError}>מספר טלפון קצר מדי</div>}
-            </Field>
-            <Field label="אימייל">
-              <input style={{ ...styles.input, ...(emailOk ? {} : styles.inputInvalid) }} value={f.email} onChange={(e) => set("email", e.target.value)} dir="ltr" />
-              {!emailOk && <div style={styles.fieldError}>כתובת אימייל לא תקינה</div>}
-            </Field>
-          </div>
+          <Field label="שם מלא"><input style={styles.input} autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} autoComplete="off" /></Field>
+          <Field label="טלפון">
+            <input style={{ ...styles.input, ...(phoneOk ? {} : styles.inputInvalid) }} type="tel" value={f.phone} onChange={(e) => set("phone", e.target.value)} dir="ltr" autoComplete="off" />
+          </Field>
           {dupes.length > 0 && (
             <div style={styles.dupBox}>
-              <AlertCircle size={15} />
-              <div>
+              <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ flex: 1, minWidth: 0 }}>
                 <strong>ייתכן שהליד כבר קיים:</strong>
                 {dupes.map((d) => (
-                  <div key={d.id} style={styles.dupRow}>{d.name} · {fmtPhone(d.phone) || "—"} · {stageOf(d.stage).label}</div>
+                  <button key={d.id} type="button" style={styles.dupLink} onClick={() => onOpenLead(d)}>
+                    <span><bdi>{d.name}</bdi>{d.phone ? <> · <bdi dir="ltr">{fmtPhone(d.phone)}</bdi></> : null} · {stageOf(d.stage).label}</span> <ArrowLeft size={15} style={{ flexShrink: 0 }} />
+                  </button>
                 ))}
               </div>
             </div>
           )}
-          <div style={styles.fieldRow}>
-            <CampaignField value={f.campaign} onChange={(v) => set("campaign", v)} />
-            <Field label="גורם מפנה"><input style={styles.input} value={f.referrer} onChange={(e) => set("referrer", e.target.value)} /></Field>
-          </div>
-          <OwnerField value={f.owner} owners={owners} onChange={(v) => set("owner", v)} />
-          <InvestmentsEditor value={invAlloc} onChange={setInvAlloc} />
-          <div style={styles.fieldRow}>
-            <Field label="שלב">
-              <select style={styles.input} value={f.stage} onChange={(e) => set("stage", e.target.value)}>
-                {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-              </select>
-            </Field>
-            <DateField label={f.stage === "future" ? "מועד פולו-אפ *" : "מועד שיחה הבאה"} value={f.next_call} onChange={(v) => set("next_call", v)} />
-          </div>
-          <div style={styles.fieldRow}>
-            <DateField label="מועד פגישה" value={f.meeting_date} onChange={(v) => set("meeting_date", v)} />
-            <DateField label="קשר אחרון" value={f.last_contact} onChange={(v) => set("last_contact", v)} />
-          </div>
-          <Field label="סיכום שיחה והערות"><textarea style={{ ...styles.input, minHeight: 80, resize: "vertical" }} value={f.summary} onChange={(e) => set("summary", e.target.value)} /></Field>
-          <button style={{ ...styles.saveBtn, opacity: valid && !saving ? 1 : 0.5, cursor: valid && !saving ? "pointer" : "not-allowed" }}
-            disabled={!valid || saving} onClick={submit}>
-            {saving ? "מוסיף…" : "הוסף ליד"}
+          <CampaignField value={f.campaign} onChange={(v) => set("campaign", v)} />
+          <Field label="מי הפנה, אם מישהו הפנה"><input style={styles.input} value={f.referrer} onChange={(e) => set("referrer", e.target.value)} autoComplete="off" /></Field>
+          {f.referrer.trim() && <div style={{ marginTop: -6, marginBottom: 14 }}><FeeMark value={f.referral_fee} onPick={(v) => set("referral_fee", v)} /></div>}
+          <Field label="הערה"><textarea style={{ ...styles.input, minHeight: 72, resize: "vertical", lineHeight: 1.5 }} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+          <button type="button" style={styles.moreBtn} aria-expanded={more} onClick={() => setMore((v) => !v)}>
+            <ChevronDown size={17} style={{ transform: more ? "rotate(180deg)" : "none" }} /> עוד פרטים: מייל, שיחה, שלב, השקעה
           </button>
+          {more && (
+            <>
+              <Field label="מייל">
+                <input style={{ ...styles.input, ...(emailOk ? {} : styles.inputInvalid) }} type="email" value={f.email} onChange={(e) => set("email", e.target.value)} dir="ltr" autoComplete="off" />
+              </Field>
+              <div style={styles.fieldRow}>
+                <Field label="איש קשר נוסף"><input style={styles.input} value={f.contact2_name} onChange={(e) => set("contact2_name", e.target.value)} placeholder="שם" autoComplete="off" /></Field>
+                <Field label="הטלפון שלו"><input style={styles.input} type="tel" dir="ltr" value={f.contact2_phone} onChange={(e) => set("contact2_phone", e.target.value)} autoComplete="off" /></Field>
+              </div>
+              <div style={styles.fieldRow}>
+                <Field label="שלב">
+                  <select style={styles.input} value={f.stage} onChange={(e) => set("stage", e.target.value)}>
+                    {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                  </select>
+                </Field>
+                <OwnerField value={f.owner} owners={owners} onChange={(v) => set("owner", v)} />
+              </div>
+              {f.stage === "interested" && <div style={{ ...styles.dialogNote, marginTop: -4, marginBottom: 12 }}>אחרי השמירה ייפתח חלון התחלת הליווי. שום מייל לא יוצא לפני שתאשר.</div>}
+              <div style={styles.fieldRow}>
+                <DateField label={f.stage === "future" ? "השיחה הבאה (חובה בשלב הזה)" : "השיחה הבאה"} value={f.next_call} onChange={(v) => set("next_call", v)} />
+                <DateField label="מועד פגישה" value={f.meeting_date} onChange={(v) => set("meeting_date", v)} />
+              </div>
+              <InvestmentsEditor value={alloc} onChange={setAlloc} />
+            </>
+          )}
+          <MainBtn style={{ width: "100%", marginTop: 6 }} disabled={!!missing || saving} onClick={submit}>{saving ? "שומר…" : missing || "הוסף ליד"}</MainBtn>
         </div>
+        {asking && <LeavePrompt what="הפרטים של הליד החדש עוד לא נשמרו." onStay={() => setAsking(false)} onLeave={() => { setAsking(false); guard.current = null; onClose(); }} />}
       </div>
     </div>
   );
@@ -5668,14 +6007,14 @@ function OwnerField({ value, owners, onChange }) {
   const list = owners.includes(value) || !value ? owners : owners.concat([value]);
   const [custom, setCustom] = useState(false);
   return (
-    <Field label="בעלים">
+    <Field label="אחראי">
       {custom ? (
         <input style={styles.input} dir="ltr" autoFocus value={value} placeholder="name@kappainv.com"
           onChange={(e) => onChange(e.target.value)} onBlur={() => setCustom(false)} />
       ) : (
         <select style={styles.input} value={value || ""}
           onChange={(e) => { if (e.target.value === "__other") { setCustom(true); onChange(""); } else onChange(e.target.value); }}>
-          <option value="">ללא בעלים</option>
+          <option value="">בלי אחראי</option>
           {list.map((o) => <option key={o} value={o}>{ownerLabel(o, userRows)}</option>)}
           <option value="__other">אחר…</option>
         </select>
@@ -5757,10 +6096,10 @@ function CampaignField({ value, onChange }) {
     <Field label="קמפיין">
       <select
         style={styles.input}
-        value={isOther ? OTHER : (value || "")}
+        value={isOther ? OTHER : (value || "")} aria-label="קמפיין"
         onChange={(e) => { const v = e.target.value; onChange(v === OTHER ? OTHER : v); }}
       >
-        {!value && <option value="" disabled hidden />}
+        <option value="">מאיפה הגיע הליד?</option>
         {options.map((c) => <option key={c} value={c}>{c}</option>)}
       </select>
       {isOther && (
@@ -5796,6 +6135,17 @@ const css = `
   .inline-date:not(:disabled):hover { background: ${KAPPA.tealSoft} !important; border-color: ${KAPPA.teal}55 !important; }
   .inline-date:not(:disabled):hover .inline-date-icon { opacity: 1 !important; color: ${KAPPA.tealDark} !important; }
   .table-row:hover { background: #F8FAFC; }
+  .work-row { display: flex; align-items: center; gap: 18px; }
+  .work-main { flex: 1; }
+  .work-name:hover { color: ${KAPPA.action} !important; text-decoration: underline; text-underline-offset: 3px; }
+  .work-btns > *:hover:not(.work-do) { border-color: ${KAPPA.teal} !important; background: ${KAPPA.tealSoft} !important; }
+  input[type="search"]::-webkit-search-cancel-button { display: none; }
+  input[type="checkbox"] { width: 17px; height: 17px; accent-color: ${KAPPA.action}; flex-shrink: 0; }
+  @media (max-width: 1120px) {
+    .work-row { flex-direction: column; align-items: stretch; gap: 12px; }
+    .work-main > div:first-child { justify-content: space-between; }
+    .work-btns > .work-do { flex: 1; }
+  }
   .card-quick { opacity: 0; transition: opacity .12s; }
   .lead-card:hover .card-quick, .lead-card:focus-within .card-quick { opacity: 1; }
   button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-visible {
@@ -5816,16 +6166,14 @@ const css = `
   @media (max-width: 768px) {
     .kpi-row { grid-template-columns: repeat(2, 1fr) !important; gap: 12px !important; }
     .dash-grid { grid-template-columns: 1fr !important; }
-    input, select, textarea, button { font-size: 16px; }
     .lead-drawer { width: 100vw !important; max-width: 100vw !important; }
-    .journey-bar { gap: 0 !important; overflow-x: auto; padding-bottom: 4px; }
-    .journey-step { width: 46px !important; gap: 5px !important; }
-    .journey-dot { width: 30px !important; height: 30px !important; font-size: 12px !important; }
-    .journey-label { font-size: 9.5px !important; line-height: 1.25 !important; }
-    .journey-line { min-width: 4px !important; margin-top: 14px !important; }
-    .journey-promo { padding: 14px 10px !important; }
-    .drawer-body { padding: 16px 14px !important; }
-    .task-add-grid { grid-template-columns: 1fr !important; }
+    .work-snooze-text { display: none; }
+    .work-btns { gap: 6px !important; }
+    .work-btns > * { padding: 8px 10px !important; min-height: 44px !important; }
+    .work-btns > a svg { display: none; }
+    .journey-now { flex-direction: column; align-items: stretch !important; gap: 14px !important; }
+    .journey-btns { flex-direction: column; align-items: stretch !important; gap: 6px !important; }
+    .drawer-body { padding: 16px 16px 30px !important; }
     .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
     .user-add-grid { grid-template-columns: 1fr !important; }
   }
@@ -5836,113 +6184,101 @@ const styles = {
   lTableWrap: { background: "#fff", borderRadius: 15, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflowX: "auto", marginTop: 16 },
   lTable: { width: "100%", borderCollapse: "collapse", fontFamily: FONT, minWidth: 880 },
   lTh: { textAlign: "right", padding: "12px 14px", borderBottom: "1px solid #EAEEF3", background: "#F8FAFC", whiteSpace: "nowrap" },
-  lThBtn: { display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT, fontSize: 14, fontWeight: 700, color: "#64748B", padding: 0 },
-  lThStatic: { fontSize: 14, fontWeight: 700, color: "#64748B" },
-  lThArrow: { fontSize: 9, color: KAPPA.teal },
+  lThBtn: { display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT, fontSize: 14, fontWeight: 700, color: KAPPA.sub, padding: 0 },
+  lThStatic: { fontSize: 14, fontWeight: 700, color: KAPPA.sub },
+  lThArrow: { fontSize: 12, color: KAPPA.action },
   lTr: { borderBottom: "1px solid #F1F5F9", cursor: "pointer" },
-  lTd: { padding: "12px 14px", fontSize: 15, color: KAPPA.graphite, verticalAlign: "middle", whiteSpace: "nowrap" },
+  lTd: { padding: "10px 14px", fontSize: 15, color: KAPPA.graphite, verticalAlign: "middle", whiteSpace: "nowrap" },
   lTdName: { display: "flex", alignItems: "center", gap: 10 },
   lReferrer: { color: KAPPA.graphite, fontWeight: 600 },
   inlineDateBtn: { display: "inline-flex", alignItems: "center", gap: 6, border: "1px solid transparent", background: "transparent", borderRadius: 7, padding: "3px 7px", margin: "-4px -8px", fontFamily: "inherit", fontSize: "inherit", fontWeight: "inherit", color: "inherit", cursor: "pointer", fontVariantNumeric: "tabular-nums", maxWidth: "calc(100% + 16px)" },
-  inlineDateEmpty: { color: "#94A3B8", fontWeight: 500 },
+  inlineDateEmpty: { color: KAPPA.sub, fontWeight: 500 },
   inlineTextInput: { fontFamily: FONT, fontSize: 14, fontWeight: 600, padding: "5px 8px", borderRadius: 8, border: `1.5px solid ${KAPPA.teal}`, color: KAPPA.ink, background: "#fff", width: "100%", minWidth: 0 },
-  detailSub: { display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 13, fontWeight: 600, color: KAPPA.graphite, minWidth: 0 },
+  detailSub: { display: "flex", alignItems: "center", gap: 6, marginTop: 8, fontSize: 14, fontWeight: 600, color: KAPPA.graphite, minWidth: 0 },
   inlineSelectWrap: { position: "relative", display: "flex", alignItems: "center", border: "1px solid transparent", borderRadius: 7, margin: "-4px -8px", maxWidth: "calc(100% + 16px)", cursor: "pointer" },
   inlineSelect: { appearance: "none", WebkitAppearance: "none", MozAppearance: "none", border: "none", background: "transparent", fontFamily: "inherit", fontSize: "inherit", padding: "3px 7px 3px 26px", width: "100%", minWidth: 0, cursor: "pointer", textOverflow: "ellipsis", overflow: "hidden", whiteSpace: "nowrap", direction: "rtl" },
   inlineSelectChevron: { position: "absolute", left: 8, top: "50%", transform: "translateY(-50%)", opacity: 0.4, pointerEvents: "none", flexShrink: 0 },
   inlineDateInput: { fontFamily: FONT, fontSize: 14, padding: "5px 8px", borderRadius: 8, border: `1.5px solid ${KAPPA.teal}`, color: KAPPA.ink, background: "#fff", minWidth: 140 },
-  lTableEmpty: { background: "#fff", borderRadius: 15, padding: "44px 20px", textAlign: "center", color: "#94A3B8", fontSize: 14, marginTop: 16 },
-  ageTag: { display: "inline-block", minWidth: 26, textAlign: "center", padding: "2px 8px", borderRadius: 20, background: "#F1F5F9", color: "#64748B", fontSize: 12.5, fontWeight: 700 },
+  lTableEmpty: { background: "#fff", borderRadius: 15, padding: "44px 20px", textAlign: "center", color: KAPPA.sub, fontSize: 14, marginTop: 16 },
+  ageTag: { display: "inline-block", minWidth: 26, textAlign: "center", padding: "2px 8px", borderRadius: 20, background: "#F1F5F9", color: KAPPA.sub, fontSize: 14, fontWeight: 700 },
   ageTagStuck: { background: "#FEF2F2", color: "#B91C1C" },
-  quickRow: { display: "flex", gap: 6, marginTop: 8 },
-  quickBtn: { border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.graphite, borderRadius: 7, padding: "4px 9px", fontSize: 11.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
-  toastAction: { marginRight: 10, border: "1px solid rgba(255,255,255,0.4)", background: "transparent", color: "#fff", borderRadius: 7, padding: "3px 10px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
+  quickRow: { display: "flex", gap: 6, marginTop: 0},
+  toastAction: { marginRight: "auto", border: "1px solid rgba(255,255,255,0.4)", background: "transparent", color: "#fff", borderRadius: 7, padding: "5px 12px", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
   userAddGrid: { display: "grid", gridTemplateColumns: "1.4fr 1fr 0.9fr", gap: 14, padding: "0 26px" },
-  userAddFoot: { display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", padding: "12px 26px 0" },
-  taskBar: { display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap", marginBottom: 14 },
-  taskShowDone: { display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, color: KAPPA.graphite, cursor: "pointer" },
+  userAddFoot: { display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap", padding: "14px 26px 22px" },
+  taskShowDone: { display: "flex", alignItems: "center", gap: 7, fontSize: 14, color: KAPPA.graphite, cursor: "pointer", marginTop: 6 },
   taskList: { background: "#fff", borderRadius: 15, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden" },
   taskRow: { display: "flex", alignItems: "center", gap: 12, padding: "13px 18px", borderTop: "1px solid #F1F5F9" },
-  taskCheck: { border: "none", background: "transparent", cursor: "pointer", padding: 0, display: "grid", placeItems: "center", flexShrink: 0 },
   taskCheckBtn: { display: "inline-flex", alignItems: "center", gap: 8, flexShrink: 0, border: "1.5px solid #CBD5E1", background: "#fff", borderRadius: 9, padding: "6px 11px 6px 12px", fontFamily: FONT, transition: "border-color .15s, background .15s", minWidth: 112 },
-  taskCheckBtnCompact: { padding: "5px 9px 5px 10px", minWidth: 104 },
+  taskCheckBtnCompact: { padding: "6px", minWidth: 0},
   taskCheckBtnDone: { borderColor: "#A7F3D0", background: "#ECFDF5" },
   taskCheckBox: { width: 20, height: 20, borderRadius: 6, border: "2px solid #94A3B8", background: "#fff", display: "grid", placeItems: "center", flexShrink: 0, transition: "all .15s" },
   taskCheckBoxDone: { background: "#10B981", borderColor: "#10B981" },
-  taskCheckLabel: { fontSize: 13, fontWeight: 700, whiteSpace: "nowrap" },
-  taskTitle: { fontSize: 15, fontWeight: 600 },
-  taskMeta: { fontSize: 12.5, color: "#94A3B8", marginTop: 3, display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" },
-  taskLeadLink: { border: "none", background: "none", padding: 0, fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, cursor: "pointer" },
-  taskDue: { fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" },
-  taskMini: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #EEF2F6" },
-  taskMiniTitle: { fontSize: 14, fontWeight: 600 },
-  taskMiniMeta: { fontSize: 12, color: "#94A3B8", marginTop: 2 },
-  taskMiniEditRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6, fontSize: 12, color: "#94A3B8", marginTop: 4 },
-  taskLate: { fontSize: 11.5, fontWeight: 700, color: "#B91C1C", background: "#FEF2F2", borderRadius: 6, padding: "2px 7px" },
-  taskDeleteSpacer: { display: "inline-block", width: 14, flexShrink: 0 },
-  taskDelete: { border: "none", background: "transparent", color: "#CBD5E1", fontSize: 18, lineHeight: 1, cursor: "pointer", padding: "0 2px" },
-  taskAddGrid: { display: "grid", gridTemplateColumns: "1.6fr 1fr 1.2fr", gap: 8, marginTop: 12 },
-  taskAddFoot: { display: "flex", gap: 10, alignItems: "flex-end", flexWrap: "wrap", marginTop: 8 },
+  taskCheckLabel: { fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" },
+  taskMini: { display: "flex", alignItems: "flex-start", gap: 10, padding: "11px 0", borderBottom: "1px solid #EEF2F6" },
+  taskMiniTitle: { fontSize: 16, fontWeight: 600, color: KAPPA.ink },
+  taskMiniMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 2 },
+  taskMiniEditRow: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "5px 12px", fontSize: 14, color: KAPPA.sub, marginTop: 5},
+  taskLate: { fontSize: 14, fontWeight: 700, color: "#B91C1C", background: "#FEF2F2", borderRadius: 6, padding: "2px 7px" },
+  taskDelete: { border: "none", background: "transparent", color: KAPPA.sub, fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "4px 8px" },
   histRow: { display: "flex", alignItems: "flex-start", gap: 10, padding: "9px 0", borderBottom: "1px solid #EEF2F6" },
   histDot: { width: 9, height: 9, borderRadius: "50%", marginTop: 6, flexShrink: 0 },
   histMain: { display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" },
-  histFrom: { fontSize: 13.5, color: "#94A3B8", fontWeight: 600 },
-  histArrow: { fontSize: 13.5, color: "#CBD5E1" },
+  histFrom: { fontSize: 14, color: KAPPA.sub, fontWeight: 600 },
+  histArrow: { fontSize: 14, color: "#CBD5E1" },
   histTo: { fontSize: 14, fontWeight: 700 },
-  histMeta: { fontSize: 12.5, color: "#94A3B8", marginTop: 3 },
-  histEmpty: { fontSize: 13.5, color: "#94A3B8", padding: "4px 0" },
+  histMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 3 },
+  histEmpty: { fontSize: 14, color: KAPPA.sub, padding: "4px 0" },
   noteList: { display: "flex", flexDirection: "column", gap: 8, margin: "4px 0 12px" },
-  noteItem: { background: "#fff", border: "1px solid #EAEEF3", borderRadius: 10, padding: "8px 11px" },
-  noteDate: { display: "block", fontSize: 11, fontWeight: 700, color: "#94A3B8", marginBottom: 3 },
-  noteText: { margin: 0, fontSize: 13.5, lineHeight: 1.6, color: KAPPA.ink, whiteSpace: "pre-wrap" },
+  noteItem: { background: "#F8FAFC", border: "1px solid #EAEEF3", borderRadius: 10, padding: "11px 14px" },
+  noteDate: { display: "block", fontSize: 14, fontWeight: 600, color: KAPPA.sub, marginBottom: 3 },
+  noteText: { margin: 0, fontSize: 16, lineHeight: 1.6, color: KAPPA.ink, whiteSpace: "pre-wrap" },
   inputInvalid: { borderColor: "#EF4444" },
-  fieldError: { fontSize: 11.5, color: "#EF4444", fontWeight: 600, marginTop: 4 },
-  dupBox: { display: "flex", gap: 9, alignItems: "flex-start", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", borderRadius: 11, padding: "10px 12px", fontSize: 13, lineHeight: 1.6, marginBottom: 14 },
-  dupRow: { fontSize: 12.5, fontWeight: 600, marginTop: 2 },
+  fieldError: { fontSize: 14, color: "#B42318", fontWeight: 600, marginTop: 4 },
+  dupBox: { display: "flex", gap: 9, alignItems: "flex-start", background: "#FFFBEB", border: "1px solid #FDE68A", color: "#92400E", borderRadius: 11, padding: "10px 12px", fontSize: 14, lineHeight: 1.6, marginBottom: 14 },
+  dupRow: { fontSize: 14, fontWeight: 600, marginTop: 2 },
   app: { display: "flex", height: "100vh", fontFamily: FONT, background: "#F4F6F9", color: KAPPA.ink, direction: "rtl" },
   appMobile: { flexDirection: "column", height: "100dvh" },
   mainMobile: { paddingBottom: 68 },
   topbarMobile: { height: 58, padding: "0 14px", gap: 8 },
-  contentMobile: { padding: "16px 14px" },
-  dueBadgeMobile: { padding: "8px 11px", minWidth: 0 },
+  contentMobile: { padding: "18px 14px 104px" },
+  dueBadgeMobile: { padding: "8px 10px", minWidth: 0 },
   bottomNav: { position: "fixed", bottom: 0, left: 0, right: 0, height: 64, background: "#fff", borderTop: "1px solid #EAEEF3", display: "flex", alignItems: "stretch", justifyContent: "space-around", zIndex: 90, paddingBottom: "env(safe-area-inset-bottom)", boxShadow: "0 -2px 12px rgba(0,0,0,0.06)" },
   bottomNavItem: { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3, background: "none", border: "none", cursor: "pointer", fontFamily: FONT, padding: "8px 0" },
-  fab: { position: "fixed", bottom: 80, left: 18, width: 56, height: 56, borderRadius: 28, background: KAPPA.teal, color: "#fff", border: "none", display: "grid", placeItems: "center", cursor: "pointer", zIndex: 91, boxShadow: "0 6px 20px rgba(31,169,184,0.45)" },
+  fab: { position: "fixed", bottom: 80, left: 18, width: 56, height: 56, borderRadius: 28, background: KAPPA.action, color: "#fff", border: "none", display: "grid", placeItems: "center", cursor: "pointer", zIndex: 91, boxShadow: "0 6px 18px rgba(15,124,136,0.4)" },
   sidebar: { width: 240, background: "#1E2329", display: "flex", flexDirection: "column", padding: "22px 16px", flexShrink: 0 },
   brand: { display: "flex", alignItems: "center", gap: 12, marginBottom: 32, padding: "0 6px" },
   brandLogoWrap: { width: "100%", background: "#fff", borderRadius: 12, padding: "12px 14px", boxSizing: "border-box", display: "grid", placeItems: "center" },
   brandLogoImg: { width: "100%", maxWidth: 150, height: "auto", objectFit: "contain", display: "block" },
-  brandName: { color: "#fff", fontWeight: 800, fontSize: 17, lineHeight: 1 },
-  brandSub: { color: "rgba(255,255,255,0.5)", fontSize: 12, marginTop: 3 },
   nav: { display: "flex", flexDirection: "column", gap: 4, flex: 1 },
   navItem: { position: "relative", display: "flex", alignItems: "center", gap: 11, padding: "11px 13px", borderRadius: 10, border: "none", cursor: "pointer", fontSize: 14.5, fontWeight: 600, fontFamily: FONT, textAlign: "right", transition: "all .15s" },
   navActive: { position: "absolute", right: 0, top: "22%", height: "56%", width: 3, borderRadius: 3, background: KAPPA.teal },
   sidebarFoot: { marginTop: "auto" },
-  addBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px", borderRadius: 11, background: KAPPA.teal, color: "#fff", border: "none", cursor: "pointer", fontSize: 14.5, fontWeight: 700, fontFamily: FONT },
+  addBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "12px", borderRadius: 11, background: KAPPA.action, color: "#fff", border: "none", cursor: "pointer", fontSize: 14.5, fontWeight: 700, fontFamily: FONT },
   main: { flex: 1, display: "flex", flexDirection: "column", overflow: "hidden" },
   topbar: { height: 66, background: "#fff", borderBottom: "1px solid #EAEEF3", display: "flex", alignItems: "center", gap: 12, padding: "0 26px", flexShrink: 0 },
-  searchWrap: { display: "flex", alignItems: "center", gap: 9, background: "#F4F6F9", borderRadius: 10, padding: "9px 14px", flex: 1, maxWidth: 440, minWidth: 0 },
-  search: { border: "none", background: "transparent", outline: "none", fontSize: 14, flex: 1, minWidth: 0, fontFamily: FONT, color: KAPPA.ink },
-  searchClear: { width: 24, height: 24, borderRadius: "50%", border: "none", background: "#E2E8F0", color: "#64748B", display: "grid", placeItems: "center", cursor: "pointer", padding: 0, flexShrink: 0 },
+  searchWrap: { display: "flex", alignItems: "center", gap: 9, background: "#F4F6F9", borderRadius: 10, padding: "9px 14px", flex: 1, maxWidth: 520, minWidth: 0, position: "relative" },
+  search: { border: "none", background: "transparent", outline: "none", fontSize: 16, flex: 1, minWidth: 0, fontFamily: FONT, color: KAPPA.ink },
+  searchClear: { width: 24, height: 24, borderRadius: "50%", border: "none", background: "#E2E8F0", color: KAPPA.sub, display: "grid", placeItems: "center", cursor: "pointer", padding: 0, flexShrink: 0 },
   refreshBtn: { width: 38, height: 38, borderRadius: 9, border: "1px solid #EAEEF3", background: "#fff", display: "grid", placeItems: "center", cursor: "pointer", color: KAPPA.graphite },
-  dueBadge: { display: "flex", alignItems: "center", gap: 7, background: "#FEF2F2", color: "#EF4444", padding: "8px 13px", borderRadius: 9, fontSize: 13, fontWeight: 700 },
+  dueBadge: { display: "flex", alignItems: "center", gap: 9, background: "#fff", color: KAPPA.sub, padding: "8px 13px", borderRadius: 9, fontSize: 15, fontWeight: 700, border: "1px solid #E2E8F0", cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
   userChip: { display: "flex", alignItems: "center", gap: 8, background: "#F4F6F9", borderRadius: 30, padding: "5px 6px 5px 10px", flexShrink: 0 },
   userAvatarImg: { width: 30, height: 30, borderRadius: "50%", objectFit: "cover", flexShrink: 0 },
-  userAvatarFallback: { width: 30, height: 30, borderRadius: "50%", background: KAPPA.teal, color: "#fff", display: "grid", placeItems: "center", fontSize: 12, fontWeight: 700, flexShrink: 0 },
-  userChipName: { fontSize: 13, fontWeight: 600, color: KAPPA.ink, whiteSpace: "nowrap" },
-  userSignOutBtn: { width: 26, height: 26, borderRadius: "50%", border: "none", background: "transparent", color: "#94A3B8", display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 },
+  userAvatarFallback: { width: 30, height: 30, borderRadius: "50%", background: KAPPA.action, color: "#fff", display: "grid", placeItems: "center", fontSize: 13, fontWeight: 700, flexShrink: 0 },
+  userChipName: { fontSize: 14, fontWeight: 600, color: KAPPA.ink, whiteSpace: "nowrap" },
+  userSignOutBtn: { width: 26, height: 26, borderRadius: "50%", border: "none", background: "transparent", color: KAPPA.sub, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 },
   loginWrap: { minHeight: "100dvh", width: "100%", display: "grid", placeItems: "center", background: "#F4F6F9", fontFamily: FONT, padding: 20 },
   loginCard: { width: "100%", maxWidth: 380, background: "#fff", borderRadius: 18, padding: "38px 32px", textAlign: "center", boxShadow: "0 10px 40px rgba(0,0,0,0.08)" },
   loginLogoWrap: { marginBottom: 18 },
   loginLogoImg: { width: 190, maxWidth: "100%", height: "auto", margin: "0 auto", display: "block" },
   loginTitle: { fontSize: 19, fontWeight: 800, color: KAPPA.ink, margin: "0 0 6px" },
-  loginSub: { fontSize: 13.5, color: "#7d888c", margin: "0 0 26px", lineHeight: 1.6 },
+  loginSub: { fontSize: 14, color: KAPPA.sub, margin: "0 0 26px", lineHeight: 1.6 },
   loginBtnWrap: { display: "flex", flexDirection: "column", alignItems: "center", gap: 10, minHeight: 44 },
-  loginLoadingText: { fontSize: 13, color: "#94A3B8" },
-  loginError: { marginTop: 18, background: "#FEF2F2", color: "#EF4444", fontSize: 13, fontWeight: 600, borderRadius: 9, padding: "10px 14px", lineHeight: 1.5 },
+  loginLoadingText: { fontSize: 14, color: KAPPA.sub },
+  loginError: { marginTop: 18, background: "#FEF2F2", color: "#B42318", fontSize: 14, fontWeight: 600, borderRadius: 9, padding: "10px 14px", lineHeight: 1.5 },
   content: { flex: 1, overflowY: "auto", padding: "28px 30px" },
   pageTitle: { fontSize: 28, fontWeight: 800, margin: "0 0 6px", color: KAPPA.ink },
-  pageSub: { fontSize: 15, color: "#8695A8", margin: "0 0 26px" },
+  pageSub: { fontSize: 15, color: KAPPA.sub, margin: "0 0 26px" },
   tabBar: { display: "flex", gap: 4, borderBottom: "1px solid #E8EDF2", margin: "6px 0 20px", overflowX: "auto" },
   tabBtn: { background: "none", border: "none", borderBottom: "3px solid transparent", padding: "13px 20px", fontSize: 16, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap", marginBottom: -1 },
   rangeWrap: { marginBottom: 18 },
@@ -5954,52 +6290,49 @@ const styles = {
   statDivider: { height: 1, background: "#F1F5F9", margin: "12px 0" },
   convRow: { display: "flex", alignItems: "center", gap: 14, padding: "15px 4px", borderBottom: "1px solid #F8FAFC" },
   convLabel: { fontSize: 15, fontWeight: 700, color: KAPPA.ink },
-  convMeta: { fontSize: 12.5, color: "#94A3B8", marginTop: 3 },
+  convMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 3 },
   convRate: { fontSize: 22, fontVariantNumeric: "tabular-nums", fontWeight: 800, flexShrink: 0 },
   statTable: { width: "100%", borderCollapse: "collapse", fontFamily: FONT },
-  th: { textAlign: "right", fontSize: 14, fontWeight: 700, color: "#94A3B8", padding: "15px 16px", borderBottom: "1px solid #E8EDF2", whiteSpace: "nowrap" },
-  thCenter: { textAlign: "center", fontSize: 14, fontWeight: 700, color: "#94A3B8", padding: "15px 16px", borderBottom: "1px solid #E8EDF2", whiteSpace: "nowrap" },
+  th: { textAlign: "right", fontSize: 14, fontWeight: 700, color: KAPPA.sub, padding: "15px 16px", borderBottom: "1px solid #E8EDF2", whiteSpace: "nowrap" },
+  thCenter: { textAlign: "center", fontSize: 14, fontWeight: 700, color: KAPPA.sub, padding: "15px 16px", borderBottom: "1px solid #E8EDF2", whiteSpace: "nowrap" },
   td: { textAlign: "right", fontSize: 15, fontVariantNumeric: "tabular-nums", color: KAPPA.graphite, padding: "17px 16px", borderBottom: "1px solid #F8FAFC", whiteSpace: "nowrap" },
   tdCenter: { textAlign: "center", fontSize: 15, fontVariantNumeric: "tabular-nums", color: KAPPA.graphite, padding: "17px 16px", borderBottom: "1px solid #F8FAFC", whiteSpace: "nowrap" },
   tdName: { textAlign: "right", fontSize: 15.5, fontWeight: 700, color: KAPPA.ink, padding: "17px 16px", borderBottom: "1px solid #F8FAFC" },
-  addCostBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: `1px solid ${KAPPA.teal}55`, borderRadius: 9, padding: "7px 13px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   costForm: { background: "#F8FAFC", border: "1px solid #E8EDF2", borderRadius: 12, padding: "20px 22px", margin: "6px 26px 18px" },
   costGrid: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 250px))", gap: "0 16px", justifyContent: "start" },
   costNoteCell: { maxWidth: 516 },
-  costSaveBtn: { width: "auto", padding: "12px 32px", borderRadius: 10, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 14 },
-  costFormRow: { display: "flex", gap: 12, flexWrap: "wrap" },
+  costSaveBtn: { width: "auto", padding: "12px 32px", borderRadius: 10, background: KAPPA.action, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 14 },
   fxRow: { display: "flex", gap: 16, flexWrap: "wrap", padding: "0 26px", alignItems: "flex-end" },
-  cardHint: { fontSize: 12.5, color: "#94A3B8", fontWeight: 500 },
-  costHint: { fontSize: 13, color: "#94A3B8", lineHeight: 1.8, margin: "14px 0 0" },
+  cardHint: { fontSize: 14, color: KAPPA.sub, fontWeight: 500 },
+  costHint: { fontSize: 14, color: KAPPA.sub, lineHeight: 1.8, margin: "14px 0 0" },
   addCampaignRow: { display: "flex", gap: 10, alignItems: "center", margin: "4px 26px 18px", maxWidth: 520 },
   addCampaignInput: { flex: 1, minWidth: 0, width: "auto", padding: "12px 15px", borderRadius: 10, border: "1.5px solid #E2E8F0", fontSize: 15, fontFamily: FONT, color: KAPPA.ink, background: "#fff", transition: "all .15s" },
-  addCampaignBtn: { flexShrink: 0, width: "auto", padding: "12px 26px", borderRadius: 10, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
-  campRow: { display: "flex", alignItems: "center", gap: 14, padding: "16px 4px", borderBottom: "1px solid #F8FAFC" },
+  addCampaignBtn: { flexShrink: 0, width: "auto", padding: "12px 26px", borderRadius: 10, background: KAPPA.action, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
   campName: { background: "none", border: "none", padding: 0, fontSize: 15.5, fontWeight: 700, color: KAPPA.ink, cursor: "pointer", fontFamily: FONT, textAlign: "right" },
-  campMeta: { fontSize: 13.5, color: "#94A3B8", marginTop: 4 },
+  campMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 4 },
   notifLabel: { fontSize: 17, fontWeight: 700, color: KAPPA.ink },
   notifGroupHead: { background: KAPPA.tealSoft, borderBottom: `2px solid ${KAPPA.teal}`, padding: "16px 26px", display: "flex", alignItems: "center", gap: 10 },
   notifGroupTitle: { fontSize: 18, fontWeight: 800, margin: 0, color: KAPPA.tealDark },
-  notifGroupCount: { fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, background: "#fff", border: `1px solid ${KAPPA.teal}55`, borderRadius: 20, padding: "3px 11px" },
+  notifGroupCount: { fontSize: 14, fontWeight: 700, color: KAPPA.tealDark, background: "#fff", border: `1px solid ${KAPPA.teal}55`, borderRadius: 20, padding: "3px 11px" },
   notifRow: { display: "flex", alignItems: "center", gap: 14, padding: "18px 26px", borderBottom: "1px solid #E8EDF2" },
   notifRowAlt: { background: "#FBFCFD" },
   notifRowLast: { borderBottom: "none" },
-  notifLockNote: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, marginTop: 5 },
+  notifLockNote: { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 14, fontWeight: 700, color: KAPPA.tealDark, marginTop: 5 },
   permThFirst: { position: "sticky", right: 0, background: "#fff", zIndex: 2, minWidth: 200, fontSize: 15 },
   permTh: { textAlign: "center", padding: "18px 8px 14px", borderBottom: "1px solid #E8EDF2", minWidth: 200, verticalAlign: "bottom" },
   permUserName: { fontSize: 16.5, fontWeight: 800, color: KAPPA.ink, whiteSpace: "nowrap" },
-  permUserRole: { display: "inline-block", marginTop: 6, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, background: KAPPA.tealSoft, borderRadius: 20, padding: "2px 11px" },
+  permUserRole: { display: "inline-block", marginTop: 6, fontSize: 14, fontWeight: 700, color: KAPPA.tealDark, background: KAPPA.tealSoft, borderRadius: 20, padding: "2px 11px" },
   permGroupRow: { background: KAPPA.tealSoft, borderTop: `2px solid ${KAPPA.teal}`, padding: "13px 24px", fontSize: 16.5, fontWeight: 800, color: KAPPA.tealDark, textAlign: "right" },
   permLabelCell: { position: "sticky", right: 0, zIndex: 1, padding: "16px 22px", borderBottom: "1px solid #EEF2F6", textAlign: "right", minWidth: 200 },
   permCell: { padding: "14px 8px", borderBottom: "1px solid #EEF2F6", textAlign: "center", verticalAlign: "middle" },
   permSeg: { display: "inline-flex", gap: 3, background: "#F1F5F9", border: "1px solid #E2E8F0", borderRadius: 11, padding: 3 },
-  permSegBtn: { border: "none", background: "transparent", color: "#8695A8", borderRadius: 8, padding: "8px 10px", fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap", transition: "background .12s, color .12s" },
-  permStatus: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 13.5, fontWeight: 700, marginTop: 8 },
+  permSegBtn: { border: "none", background: "transparent", color: KAPPA.sub, borderRadius: 8, padding: "8px 10px", fontSize: 14.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap", transition: "background .12s, color .12s" },
+  permStatus: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6, fontSize: 14, fontWeight: 700, marginTop: 8 },
   permDot: { width: 8, height: 8, borderRadius: "50%", flexShrink: 0 },
   campActions: { display: "inline-flex", gap: 8, flexWrap: "wrap", justifyContent: "center" },
-  campCostBtn: { display: "inline-flex", alignItems: "center", gap: 6, border: `1px solid ${KAPPA.teal}`, background: KAPPA.tealSoft, color: KAPPA.tealDark, borderRadius: 10, padding: "9px 15px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
-  campToggleBtn: { display: "inline-flex", alignItems: "center", gap: 7, border: "1px solid #E2E8F0", borderRadius: 10, padding: "9px 16px", fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
-  statusPill: { display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 13px", borderRadius: 20, fontSize: 13, fontWeight: 700, whiteSpace: "nowrap" },
+  campCostBtn: { display: "inline-flex", alignItems: "center", gap: 6, border: `1px solid ${KAPPA.teal}`, background: KAPPA.tealSoft, color: KAPPA.tealDark, borderRadius: 10, padding: "9px 15px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
+  campToggleBtn: { display: "inline-flex", alignItems: "center", gap: 7, border: "1px solid #E2E8F0", borderRadius: 10, padding: "9px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
+  statusPill: { display: "inline-flex", alignItems: "center", gap: 8, padding: "6px 13px", borderRadius: 20, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" },
   statusDot: { width: 9, height: 9, borderRadius: "50%", flexShrink: 0 },
   backBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "none", color: KAPPA.tealDark, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, padding: "4px 0", marginBottom: 10 },
   detailHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, flexWrap: "wrap" },
@@ -6008,17 +6341,16 @@ const styles = {
   // auto-fit so the overview's five cards and the campaign screens' four each
   // fill the row without a second breakpoint.
   kpiRow: { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 16, marginBottom: 24 },
-  kpi: { background: "#fff", borderRadius: 16, padding: "24px 26px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
+  kpi: { background: "#fff", borderRadius: 16, padding: "20px 22px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
   kpiIcon: { width: 50, height: 50, borderRadius: 13, display: "grid", placeItems: "center", marginBottom: 16 },
   kpiValue: { fontSize: 30, fontWeight: 800, color: KAPPA.ink, lineHeight: 1.15, wordBreak: "break-word", fontVariantNumeric: "tabular-nums" },
   kpiValueText: { fontSize: 20, fontWeight: 800, lineHeight: 1.3, display: "inline-block" },
-  kpiLabel: { fontSize: 14, color: "#8695A8", marginTop: 8, fontWeight: 500 },
+  kpiLabel: { fontSize: 15, color: KAPPA.sub, marginTop: 6, fontWeight: 500 },
   dashGrid: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 18 },
   card: { background: "#fff", borderRadius: 15, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden" },
   cardHead: { padding: "22px 26px 14px" },
   cardTitle: { fontSize: 18, fontWeight: 700, margin: 0, color: KAPPA.ink },
-  barRow: { display: "flex", alignItems: "center", gap: 14, padding: "12px 26px" },
-  barLabel: { fontSize: 15, color: KAPPA.graphite, width: 118, flexShrink: 0, fontWeight: 600 },
+  barLabel: { fontSize: 15, color: KAPPA.graphite, width: 128, flexShrink: 0, fontWeight: 600 },
   barTrack: { flex: 1, height: 13, background: "#F1F5F9", borderRadius: 7, overflow: "hidden" },
   barFill: { height: "100%", borderRadius: 6, transition: "width .4s" },
   barCount: { fontSize: 15, fontVariantNumeric: "tabular-nums", fontWeight: 800, color: KAPPA.ink, minWidth: 28, textAlign: "left" },
@@ -6027,16 +6359,10 @@ const styles = {
   barTrackLg: { flex: 1, height: 15, background: "#F1F5F9", borderRadius: 8, overflow: "hidden" },
   barFillLg: { height: "100%", borderRadius: 8, transition: "width .4s" },
   barCountLg: { fontSize: 15, fontVariantNumeric: "tabular-nums", fontWeight: 800, color: KAPPA.ink, minWidth: 34, textAlign: "left" },
-  recentRow: { width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "12px 22px", border: "none", borderTop: "1px solid #F1F5F9", background: "transparent", cursor: "pointer", fontFamily: FONT, transition: "background .12s" },
-  avatar: { width: 38, height: 38, borderRadius: 10, display: "grid", placeItems: "center", fontWeight: 700, fontSize: 13.5, flexShrink: 0 },
-  recentName: { fontSize: 14, fontWeight: 600, color: KAPPA.ink },
-  recentMeta: { fontSize: 12.5, color: "#94A3B8", marginTop: 2 },
-  chip: { fontSize: 12.5, fontWeight: 700, padding: "4px 10px", borderRadius: 20, whiteSpace: "nowrap" },
-  recentRowLg: { width: "100%", display: "flex", alignItems: "center", gap: 14, padding: "16px 26px", border: "none", borderTop: "1px solid #F1F5F9", background: "transparent", cursor: "pointer", fontFamily: FONT, transition: "background .12s" },
+  recentRowLg: { width: "100%", display: "flex", alignItems: "center", gap: 14, padding: "13px 22px", border: "none", borderTop: "1px solid #F1F5F9", background: "transparent", cursor: "pointer", fontFamily: FONT, transition: "background .12s" },
   avatarDash: { width: 42, height: 42, borderRadius: 11, display: "grid", placeItems: "center", fontWeight: 700, fontSize: 15, flexShrink: 0 },
   recentNameLg: { fontSize: 15.5, fontWeight: 600, color: KAPPA.ink },
-  recentMetaLg: { fontSize: 13, color: "#94A3B8", marginTop: 3 },
-  chipLg: { fontSize: 12.5, fontWeight: 700, padding: "6px 14px", borderRadius: 20, whiteSpace: "nowrap" },
+  recentMetaLg: { fontSize: 14, color: KAPPA.sub, marginTop: 3 },
   board: { display: "flex", gap: 14, alignItems: "flex-start", overflowX: "auto", paddingBottom: 10 },
   boardFit: { gap: 8, overflowX: "hidden" },
   // Longhands, not the `flex` shorthand: React clears a removed shorthand with
@@ -6044,203 +6370,255 @@ const styles = {
   // leaving fit mode used to leave the columns squeezed until a page reload.
   colFit: { flexGrow: 1, flexShrink: 1, flexBasis: 0, width: "auto", minWidth: 0, padding: 7 },
   colHeadFit: { gap: 6, padding: "4px 4px 3px" },
-  colTitleFit: { fontSize: 13, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  colCountFit: { fontSize: 11.5, padding: "1px 7px", flexShrink: 0 },
-  colSumFit: { fontSize: 11.5, padding: "0 4px 6px" },
+  colTitleFit: { fontSize: 14, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  colCountFit: { fontSize: 14, padding: "1px 7px", flexShrink: 0 },
+  colSumFit: { fontSize: 14, padding: "0 4px 6px" },
   leadCardFit: { padding: "9px 9px", position: "relative" },
   quickFloat: { position: "absolute", top: 6, left: 6, display: "flex", gap: 4 },
-  quickIconBtn: { width: 26, height: 26, display: "grid", placeItems: "center", border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.tealDark, borderRadius: 7, cursor: "pointer", padding: 0, boxShadow: "0 1px 3px rgba(0,0,0,0.08)" },
   leadCardTopFit: { marginBottom: 6, minWidth: 0 },
-  leadNameFit: { fontSize: 13.5, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" },
+  leadNameFit: { fontSize: 14, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" },
   leadTagsFit: { gap: 4, marginBottom: 6 },
   leadFootFit: { flexDirection: "column", alignItems: "flex-start", gap: 3 },
   ellipsis: { maxWidth: "100%", minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", display: "block" },
   pipeHeadTools: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" },
-  fitBtn: { display: "flex", alignItems: "center", gap: 6, border: "1.5px solid #E2E8F0", background: "#fff", color: "#64748B", padding: "8px 13px", borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
+  fitBtn: { display: "flex", alignItems: "center", gap: 6, border: "1.5px solid #E2E8F0", background: "#fff", color: KAPPA.sub, padding: "8px 13px", borderRadius: 10, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
   fitBtnActive: { border: `1.5px solid ${KAPPA.teal}`, background: KAPPA.tealSoft, color: KAPPA.tealDark },
   pipeHead: { display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 8, flexWrap: "wrap", gap: 12 },
   pipeHeadMain: { display: "flex", alignItems: "flex-start", gap: 18, flexWrap: "wrap", flex: 1, minWidth: 0 },
   viewToggle: { display: "flex", gap: 4, background: "#EFF2F6", borderRadius: 10, padding: 4 },
-  toggleBtn: { display: "flex", alignItems: "center", gap: 6, border: "none", background: "transparent", color: "#8695A8", padding: "8px 14px", borderRadius: 8, fontSize: 13.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  toggleActive: { background: "#fff", color: KAPPA.teal, boxShadow: "0 1px 3px rgba(0,0,0,0.08)" },
+  toggleBtn: { display: "flex", alignItems: "center", gap: 6, border: "none", background: "transparent", color: KAPPA.sub, padding: "8px 14px", borderRadius: 8, fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, minHeight: 36 },
+  toggleActive: { background: "#fff", color: KAPPA.action, boxShadow: "0 1px 3px rgba(0,0,0,0.08)" },
   filterBar: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", position: "relative", paddingTop: 2 },
   filterBtnWrap: { position: "relative" },
-  filterBtn: { display: "flex", alignItems: "center", gap: 6, border: "1.5px solid #E2E8F0", background: "#fff", color: "#64748B", padding: "8px 13px", borderRadius: 9, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
+  filterBtn: { display: "flex", alignItems: "center", gap: 6, border: "1.5px solid #E2E8F0", background: "#fff", color: KAPPA.sub, padding: "8px 13px", borderRadius: 9, fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap", minHeight: 38 },
   filterBtnActive: { border: `1.5px solid ${KAPPA.teal}`, background: KAPPA.tealSoft, color: KAPPA.tealDark },
-  filterDot: { width: 6, height: 6, borderRadius: "50%", background: KAPPA.teal },
-  filterPopover: { position: "absolute", top: "calc(100% + 8px)", right: 0, zIndex: 40, background: "#fff", borderRadius: 12, border: "1px solid #EAEEF3", boxShadow: "0 10px 30px rgba(0,0,0,0.12)", padding: 14, minWidth: 230, maxWidth: "calc(100vw - 40px)", display: "flex", flexDirection: "column", gap: 10 },
+  filterPopover: { position: "absolute", top: "calc(100% + 8px)", right: 0, zIndex: 40, background: "#fff", borderRadius: 12, border: "1px solid #EAEEF3", boxShadow: "0 10px 30px rgba(0,0,0,0.12)", padding: 14, minWidth: 250, maxWidth: "calc(100vw - 40px)", display: "flex", flexDirection: "column", gap: 10 },
   filterPopRow: { display: "flex", gap: 10 },
   filterPopField: { display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 0 },
-  filterPopLabel: { fontSize: 11, color: "#94A3B8", fontWeight: 700 },
-  filterPopSelect: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #E2E8F0", fontSize: 13, fontFamily: FONT, color: KAPPA.ink, background: "#fff" },
-  filterPopClear: { alignSelf: "flex-start", background: "none", border: "none", color: KAPPA.tealDark, fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, padding: 0 },
-  filterCheckRow: { display: "flex", alignItems: "center", gap: 8, padding: "6px 2px", fontSize: 13, color: KAPPA.ink, cursor: "pointer" },
+  filterPopLabel: { fontSize: 14, color: KAPPA.sub, fontWeight: 700 },
+  filterPopSelect: { width: "100%", padding: "8px 10px", borderRadius: 8, border: "1.5px solid #E2E8F0", fontSize: 14, fontFamily: FONT, color: KAPPA.ink, background: "#fff" },
+  filterPopClear: { alignSelf: "flex-start", background: "none", border: "none", color: KAPPA.tealDark, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, padding: 0 },
+  filterCheckRow: { display: "flex", alignItems: "center", gap: 8, padding: "7px 2px", fontSize: 15, color: KAPPA.ink, cursor: "pointer" },
   filterCheckDot: { width: 8, height: 8, borderRadius: "50%", flexShrink: 0 },
-  filterCheckCount: { fontSize: 12, color: "#94A3B8", fontVariantNumeric: "tabular-nums", marginInlineStart: 12 },
-  filterClearAll: { background: "none", border: "none", color: "#94A3B8", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT, textDecoration: "underline", padding: "8px 2px" },
-  filterDateInput: { width: "100%", padding: "8px 8px", borderRadius: 8, border: "1.5px solid #E2E8F0", fontSize: 12.5, fontFamily: FONT, color: KAPPA.ink, background: "#fff" },
-  listWrap: { display: "flex", flexDirection: "column", gap: 20, marginTop: 16 },
-  listGroup: { background: "#fff", borderRadius: 14, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden" },
-  listGroupHead: { display: "flex", alignItems: "center", gap: 9, padding: "14px 18px", borderBottom: "1px solid #F1F5F9", background: "#FAFBFC" },
-  listGroupTitle: { fontSize: 15, fontWeight: 800, color: KAPPA.ink },
-  listGroupSum: { marginRight: "auto", fontSize: 13, fontWeight: 700, color: KAPPA.teal },
-  listRows: { display: "flex", flexDirection: "column" },
-  listRow: { display: "flex", alignItems: "center", gap: 12, padding: "12px 18px", borderTop: "1px solid #F7F9FB" },
-  listMain: { display: "flex", alignItems: "center", gap: 11, border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT, padding: 0, flex: "0 0 auto" },
-  listMeta: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", flex: 1 },
-  stageSelect: { border: "1.5px solid #E2E8F0", borderRadius: 8, padding: "7px 10px", fontSize: 13, fontWeight: 600, fontFamily: FONT, color: KAPPA.ink, background: "#fff", cursor: "pointer", flexShrink: 0 },
+  filterCheckCount: { fontSize: 14, color: KAPPA.sub, fontVariantNumeric: "tabular-nums", marginInlineStart: 12 },
+  filterClearAll: { background: "none", border: "none", color: KAPPA.sub, fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: FONT, textDecoration: "underline", padding: "8px 2px" },
+  filterDateInput: { width: "100%", padding: "8px 8px", borderRadius: 8, border: "1.5px solid #E2E8F0", fontSize: 14, fontFamily: FONT, color: KAPPA.ink, background: "#fff" },
+  stageSelect: { border: "1.5px solid #E2E8F0", borderRadius: 8, padding: "7px 10px", fontSize: 14, fontWeight: 600, fontFamily: FONT, color: KAPPA.ink, background: "#fff", cursor: "pointer", flexShrink: 0 },
   invWrap: { border: "1px solid #E8EEF0", borderRadius: 12, padding: 14, background: "#FAFCFD", marginBottom: 4 },
   invHead: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },
-  invTotal: { fontSize: 13, fontWeight: 700, color: KAPPA.teal },
   invRow: { background: "#fff", border: "1px solid #EEF2F4", borderRadius: 10, padding: 10, marginBottom: 8 },
   invRowTop: { display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" },
-  invRemove: { width: 30, height: 30, borderRadius: 8, border: "1px solid #F0D5D5", background: "#FEF6F6", color: "#D9756B", fontSize: 18, lineHeight: 1, cursor: "pointer", flexShrink: 0 },
-  invCompound: { display: "flex", alignItems: "center", gap: 7, marginTop: 9, fontSize: 13, color: KAPPA.ink, cursor: "pointer" },
-  invAdd: { width: "100%", padding: "9px", borderRadius: 9, border: `1.5px dashed ${KAPPA.teal}`, background: "#fff", color: KAPPA.teal, fontWeight: 700, fontSize: 13, fontFamily: FONT, cursor: "pointer", marginTop: 2 },
+  invCompound: { display: "flex", alignItems: "center", gap: 7, marginTop: 9, fontSize: 14, color: KAPPA.ink, cursor: "pointer" },
   invViewWrap: { marginTop: 16, background: "#F8FBFC", border: "1px solid #E8EEF0", borderRadius: 12, padding: 14 },
   invViewRow: { display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderBottom: "1px solid #EEF3F5" },
   invViewTrack: { flex: 1, fontSize: 14, fontWeight: 600, color: KAPPA.ink },
   invViewAmount: { fontSize: 14, fontWeight: 700, color: KAPPA.ink, direction: "ltr" },
   mixTotalRow: { display: "flex", alignItems: "center", gap: 10, marginBottom: 10 },
-  mixTotalLabel: { fontSize: 13.5, fontWeight: 700, color: KAPPA.ink, flexShrink: 0 },
+  mixTotalLabel: { fontSize: 14, fontWeight: 700, color: KAPPA.ink, flexShrink: 0 },
   mixTotalInput: { flex: 1, minWidth: 0, fontWeight: 700, textAlign: "left" },
   mixBar: { display: "flex", height: 10, borderRadius: 6, overflow: "hidden", background: "#EEF2F4", marginBottom: 10 },
   mixTrackName: { flex: "1 1 110px", minWidth: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 14, fontWeight: 600, color: KAPPA.ink },
   mixDot: { width: 9, height: 9, borderRadius: 5, flexShrink: 0, display: "inline-block", marginInlineEnd: 6 },
   mixField: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 },
-  mixUnit: { fontSize: 13, fontWeight: 700, color: "#94A3B8" },
+  mixUnit: { fontSize: 14, fontWeight: 700, color: KAPPA.sub },
   mixPctInput: { width: 62, padding: "9px 8px", textAlign: "left" },
   mixMoneyInput: { width: 104, padding: "9px 8px", textAlign: "left" },
   mixRowFoot: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8, flexWrap: "wrap" },
-  mixFillBtn: { padding: "4px 10px", borderRadius: 7, border: `1px dashed ${KAPPA.teal}`, background: "#fff", color: KAPPA.teal, fontSize: 12, fontWeight: 700, fontFamily: FONT, cursor: "pointer", marginInlineStart: "auto" },
-  mixStatus: { fontSize: 13, fontWeight: 700, marginTop: 4 },
-  mixHint: { fontSize: 12.5, color: "#94A3B8", marginTop: 4 },
-  mixViewPct: { fontSize: 13, fontWeight: 700, color: "#64748B", direction: "ltr", minWidth: 44, textAlign: "left" },
-  invViewMode: { fontSize: 12, fontWeight: 600, minWidth: 78, textAlign: "left" },
-  expandBtn: { width: "100%", padding: "8px", marginTop: 4, borderRadius: 8, border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.teal, fontWeight: 700, fontSize: 12.5, fontFamily: FONT, cursor: "pointer" },
-  callDotBig: { display: "inline-block", width: 9, height: 9, borderRadius: "50%", marginLeft: 7, verticalAlign: "middle" },
-  callCount: { fontSize: 13, fontWeight: 700, borderRadius: 20, padding: "2px 10px" },
-  callEmpty: { padding: "22px", textAlign: "center", color: "#B6C2CE", fontSize: 13.5, fontWeight: 600 },
-  callsDivider: { display: "flex", alignItems: "center", gap: 14, margin: "38px 0 18px" },
-  callMoreBtn: { display: "block", width: "100%", border: "none", borderTop: "1px solid #F1F5F9", background: "transparent", color: KAPPA.tealDark, fontSize: 13.5, fontWeight: 700, padding: "12px", cursor: "pointer", fontFamily: FONT },
-  callsDividerLine: { flex: 1, height: 1, background: "#E2E8F0" },
-  callsDividerLabel: { display: "flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 700, color: "#8695A8", whiteSpace: "nowrap" },
-  callCard: { background: "#fff", borderRadius: 15, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden" },
-  callCardHead: { display: "flex", alignItems: "center", gap: 11, padding: "16px 20px 12px" },
-  callCardIconBadge: { width: 34, height: 34, borderRadius: 10, display: "grid", placeItems: "center", flexShrink: 0 },
-  callCardTitle: { fontSize: 15.5, fontWeight: 800, margin: 0, color: KAPPA.ink, flex: 1 },
-  listDragHandle: { display: "grid", placeItems: "center", border: "none", background: "transparent", cursor: "grab", padding: 4, flexShrink: 0, touchAction: "none" },
-  listEmpty: { padding: "14px 18px", fontSize: 13, color: "#B6C2CE", textAlign: "center", fontWeight: 600 },
-  col: { width: 264, flexShrink: 0, background: "#EFF2F6", borderRadius: 14, padding: 10, maxHeight: "calc(100vh - 210px)", display: "flex", flexDirection: "column" },
+  mixFillBtn: { padding: "4px 10px", borderRadius: 7, border: `1px dashed ${KAPPA.teal}`, background: "#fff", color: KAPPA.action, fontSize: 14, fontWeight: 700, fontFamily: FONT, cursor: "pointer", marginInlineStart: "auto" },
+  mixStatus: { fontSize: 14, fontWeight: 700, marginTop: 4 },
+  mixHint: { fontSize: 14, color: KAPPA.sub, marginTop: 4 },
+  mixViewPct: { fontSize: 14, fontWeight: 700, color: KAPPA.sub, direction: "ltr", minWidth: 44, textAlign: "left" },
+  invViewMode: { fontSize: 14, fontWeight: 600, minWidth: 78, textAlign: "left" },
+  expandBtn: { width: "100%", padding: "8px", marginTop: 4, borderRadius: 8, border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.action, fontWeight: 700, fontSize: 14, fontFamily: FONT, cursor: "pointer" },
+  callMoreBtn: { display: "block", width: "100%", border: "none", borderTop: "1px solid #F1F5F9", background: "transparent", color: KAPPA.tealDark, fontSize: 14, fontWeight: 700, padding: "12px", cursor: "pointer", fontFamily: FONT },
+  col: { width: 264, flexShrink: 0, background: "#EFF2F6", borderRadius: 14, padding: 10, maxHeight: "calc(100vh - 190px)", display: "flex", flexDirection: "column" },
   colHead: { display: "flex", alignItems: "center", gap: 8, padding: "6px 8px 4px" },
   colDot: { width: 9, height: 9, borderRadius: "50%" },
   colTitle: { fontSize: 14.5, fontWeight: 700, color: KAPPA.ink, flex: 1 },
-  colCount: { fontSize: 12.5, fontWeight: 700, color: "#94A3B8", background: "#fff", borderRadius: 20, padding: "2px 9px" },
-  colSum: { fontSize: 12.5, color: KAPPA.teal, fontWeight: 700, padding: "0 8px 8px", fontVariantNumeric: "tabular-nums" },
+  colCount: { fontSize: 14, fontWeight: 700, color: KAPPA.sub, background: "#fff", borderRadius: 20, padding: "2px 9px" },
+  colSum: { fontSize: 14, color: KAPPA.action, fontWeight: 700, padding: "0 8px 8px", fontVariantNumeric: "tabular-nums" },
   colBody: { display: "flex", flexDirection: "column", gap: 9, overflowY: "auto", flex: 1 },
-  emptyCol: { textAlign: "center", fontSize: 12.5, color: "#B4C0CE", padding: "20px 0" },
+  emptyCol: { textAlign: "center", fontSize: 14, color: KAPPA.sub, padding: "20px 0" },
   leadCard: { background: "#fff", borderRadius: 11, padding: "12px 13px", cursor: "pointer", borderRight: "3px solid", boxShadow: "0 1px 2px rgba(0,0,0,0.05)", transition: "all .15s" },
   leadCardTop: { display: "flex", alignItems: "center", gap: 9, marginBottom: 8 },
-  avatarSm: { width: 30, height: 30, borderRadius: 8, display: "grid", placeItems: "center", fontWeight: 700, fontSize: 11.5, flexShrink: 0 },
-  leadName: { fontSize: 14.5, fontWeight: 700, color: KAPPA.ink },
-  leadSummary: { fontSize: 12.5, color: "#7A8798", lineHeight: 1.55, margin: "0 0 9px", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" },
+  avatarSm: { width: 32, height: 32, borderRadius: 8, display: "grid", placeItems: "center", fontWeight: 700, fontSize: 13, flexShrink: 0 },
+  leadName: { fontSize: 16, fontWeight: 700, color: KAPPA.ink },
+  leadSummary: { fontSize: 14, color: KAPPA.sub, lineHeight: 1.55, margin: "0 0 9px", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" },
   leadTags: { display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 9 },
-  leadTag: { display: "inline-flex", alignItems: "center", gap: 3, fontSize: 11.5, fontWeight: 600, color: KAPPA.graphite, background: "#F1F5F9", borderRadius: 6, padding: "3px 8px" },
+  leadTag: { display: "inline-flex", alignItems: "center", gap: 3, fontSize: 14, fontWeight: 600, color: KAPPA.graphite, background: "#F1F5F9", borderRadius: 6, padding: "3px 8px" },
   leadFoot: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  leadCampaign: { fontSize: 12, color: "#94A3B8", fontWeight: 500 },
-  leadCall: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 12, fontWeight: 600 },
+  leadCampaign: { fontSize: 14, color: KAPPA.sub, fontWeight: 500, flex: 1 },
+  leadCall: { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 14, fontWeight: 600, flexShrink: 0 },
   journeyList: { display: "flex", flexDirection: "column", gap: 14 },
   journeyCard: { background: "#fff", borderRadius: 15, padding: "20px 22px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
-  journeyHead: { display: "flex", alignItems: "center", gap: 13, marginBottom: 22 },
-  journeyName: { fontSize: 16, fontWeight: 700, color: KAPPA.ink },
-  journeyMeta: { fontSize: 13, color: "#94A3B8", marginTop: 2 },
-  linkBtn: { display: "inline-flex", alignItems: "center", gap: 5, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: "none", borderRadius: 9, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
+  journeyHead: { display: "flex", alignItems: "center", gap: 13, marginBottom: 18},
+  journeyMeta: { fontSize: 15, color: KAPPA.sub, marginTop: 4},
+  linkBtn: { display: "inline-flex", alignItems: "center", gap: 5, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: "none", borderRadius: 9, padding: "8px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   journeyBar: { display: "flex", alignItems: "flex-start", justifyContent: "flex-start", overflowX: "auto", paddingBottom: 4, gap: 0 },
-  jStep: { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, flex: "0 0 auto", width: 62 },
+  jStep: { display: "flex", flexDirection: "column", alignItems: "center", gap: 8, flex: "0 0 auto", width: 104},
   jDot: { width: 34, height: 34, borderRadius: "50%", border: "2px solid", display: "grid", placeItems: "center", fontWeight: 700, fontSize: 14, flexShrink: 0 },
-  jLabel: { fontSize: 11.5, textAlign: "center", lineHeight: 1.35 },
+  jLabel: { fontSize: 14, textAlign: "center", lineHeight: 1.35 },
   jLine: { flex: 1, height: 2, marginTop: 16, borderRadius: 2, minWidth: 12 },
   overlay: { position: "fixed", inset: 0, background: "rgba(20,25,32,0.5)", display: "flex", justifyContent: "flex-start", zIndex: 100, backdropFilter: "blur(2px)" },
-  confirmOverlay: { position: "fixed", inset: 0, background: "rgba(20,25,32,0.5)", display: "grid", placeItems: "center", zIndex: 120, backdropFilter: "blur(2px)", padding: 20 },
-  confirmBox: { width: "100%", maxWidth: 400, background: "#fff", borderRadius: 18, padding: "26px 24px", textAlign: "center", boxShadow: "0 20px 60px rgba(0,0,0,0.25)", direction: "rtl" },
-  confirmIcon: { width: 56, height: 56, borderRadius: "50%", background: KAPPA.tealSoft, display: "grid", placeItems: "center", margin: "0 auto 14px" },
-  confirmTitle: { fontSize: 17, fontWeight: 800, color: KAPPA.ink, margin: "0 0 8px" },
-  confirmText: { fontSize: 13.5, lineHeight: 1.6, color: KAPPA.graphite, margin: "0 0 20px" },
-  confirmBtns: { display: "flex", flexDirection: "column", gap: 10 },
-  confirmPrimary: { width: "100%", padding: "13px", borderRadius: 11, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  confirmSecondary: { width: "100%", padding: "13px", borderRadius: 11, background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}`, fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  confirmCancel: { marginTop: 14, background: "none", border: "none", color: "#94A3B8", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
   drawer: { width: 520, maxWidth: "92vw", height: "100%", background: "#fff", display: "flex", flexDirection: "column", boxShadow: "-8px 0 30px rgba(0,0,0,0.15)", animation: "slideIn .22s ease" },
   drawerMax: { width: "100vw", maxWidth: "100vw" },
-  drawerHead: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "18px 22px", borderBottom: "1px solid #F1F5F9", flexShrink: 0 },
+  drawerHead: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 20px", borderBottom: "1px solid #F1F5F9", flexShrink: 0, gap: 8 },
   iconBtn: { width: 36, height: 36, borderRadius: 9, border: "none", background: "#F4F6F9", display: "grid", placeItems: "center", cursor: "pointer", color: KAPPA.graphite },
-  drawerBody: { flex: 1, overflowY: "auto", overflowX: "hidden", padding: "22px", minWidth: 0 },
-  drawerTop: { textAlign: "center", marginBottom: 20 },
-  avatarLg: { width: 64, height: 64, borderRadius: 16, display: "grid", placeItems: "center", fontWeight: 800, fontSize: 22, margin: "0 auto 12px" },
-  drawerName: { fontSize: 22, fontWeight: 800, margin: "0 0 4px", color: KAPPA.ink },
-  drawerRef: { fontSize: 13.5, color: "#94A3B8" },
-  contactRow: { display: "flex", gap: 10, marginBottom: 20 },
-  contactCell: { flex: 1, minWidth: 0, position: "relative", display: "flex", flexDirection: "column" },
+  drawerBody: { flex: 1, overflowY: "auto", overflowX: "hidden", padding: "18px 22px 30px", minWidth: 0 },
+  drawerName: { fontSize: 25, fontWeight: 800, margin: "0 0 14px", color: KAPPA.ink },
+  contactRow: { display: "flex", gap: 8, margin: "0", flexWrap: "wrap" },
+  contactCell: { flex: "1 1 140px", minWidth: 0, position: "relative", display: "flex", flexDirection: "column" },
   contactInput: { fontFamily: FONT, fontSize: 14, fontWeight: 600, padding: "10px 12px", borderRadius: 10, border: `1.5px solid ${KAPPA.teal}`, color: KAPPA.ink, background: "#fff", width: "100%", minWidth: 0, textAlign: "center" },
-  contactAdd: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "10px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px dashed ${KAPPA.teal}88`, fontSize: 13.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
+  contactAdd: { display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "10px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px dashed ${KAPPA.teal}88`, fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: FONT, minHeight: 44 },
   contactEditBtn: { position: "absolute", left: 6, top: 6, width: 30, height: 30, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 8, border: "none", background: "transparent", color: KAPPA.tealDark, opacity: 0.6, cursor: "pointer" },
-  contactErr: { color: "#EF4444", fontSize: 12, fontWeight: 600, marginTop: 5, textAlign: "center" },
-  drawerNameInput: { fontSize: 20, fontWeight: 800, textAlign: "center", padding: "6px 10px" },
-  noteEditIcon: { position: "absolute", left: 6, top: 6, width: 26, height: 26, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 7, border: "none", background: "transparent", color: "#94A3B8", cursor: "pointer" },
+  contactErr: { color: "#B42318", fontSize: 14, fontWeight: 600, marginTop: 5, textAlign: "center" },
+  drawerNameInput: { fontSize: 20, fontWeight: 800, textAlign: "right", padding: "6px 10px" },
+  noteEditIcon: { position: "absolute", left: 6, top: 6, width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 7, border: "none", background: "transparent", color: KAPPA.sub, cursor: "pointer" },
   noteEditBtns: { display: "flex", alignItems: "center", gap: 8, marginTop: 8 },
-  noteGhostBtn: { background: "transparent", border: "none", color: KAPPA.graphite, fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: FONT, padding: "6px 4px" },
-  contactBtn: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "11px", borderRadius: 10, background: KAPPA.tealSoft, color: KAPPA.tealDark, textDecoration: "none", fontSize: 13.5, fontWeight: 600, direction: "ltr" },
-  detailGrid: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 1, background: "#F1F5F9", borderRadius: 12, overflow: "hidden", marginBottom: 18 },
-  detail: { background: "#fff", padding: "13px 14px" },
-  detailLabel: { fontSize: 12, color: "#94A3B8", marginBottom: 5, fontWeight: 500 },
-  detailValue: { fontSize: 15, fontWeight: 700, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere" },
-  summaryBox: { background: "#F8FAFC", borderRadius: 12, padding: "15px 16px", marginBottom: 18 },
-  summaryLabel: { fontSize: 12.5, color: "#94A3B8", fontWeight: 600, marginBottom: 7 },
+  noteGhostBtn: { background: "transparent", border: "none", color: KAPPA.graphite, fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: FONT, padding: "6px 4px" },
+  contactBtn: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "9px 10px", borderRadius: 10, background: KAPPA.tealSoft, color: KAPPA.tealDark, textDecoration: "none", fontSize: 15, fontWeight: 600, direction: "ltr", minHeight: 44 },
+  detailGrid: { display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: "16px 18px", background: "transparent", marginBottom: 4},
+  detail: { padding: 0, minWidth: 0 },
+  detailLabel: { fontSize: 14, color: KAPPA.sub, marginBottom: 4, fontWeight: 500 },
+  detailValue: { fontSize: 16, fontWeight: 700, fontVariantNumeric: "tabular-nums", overflowWrap: "anywhere", color: KAPPA.ink },
+  summaryLabel: { fontSize: 14, color: KAPPA.sub, fontWeight: 600, marginBottom: 7 },
   summaryText: { fontSize: 14, color: KAPPA.graphite, lineHeight: 1.7, margin: "0 0 12px", whiteSpace: "pre-wrap" },
-  summaryAddRow: { display: "flex", gap: 8, alignItems: "flex-end" },
-  summaryAddInput: { flex: 1, minWidth: 0, padding: "9px 12px", borderRadius: 9, border: "1.5px solid #E2E8F0", fontSize: 13.5, fontFamily: FONT, color: KAPPA.ink, background: "#fff", resize: "vertical", minHeight: 38, maxHeight: 120, lineHeight: 1.5 },
-  summaryAddBtn: { flexShrink: 0, padding: "9px 16px", borderRadius: 9, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  meetingLinkOpen: { display: "inline-flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 12.5, fontWeight: 700, color: KAPPA.tealDark, textDecoration: "none" },
-  aiSummaryError: { color: "#EF4444", fontSize: 12.5, marginTop: 8, fontWeight: 600 },
-  marketingWrap: { marginTop: -8, marginBottom: 20 },
-  followPicks: { display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center", marginTop: 4 },
-  followPick: { border: "1px solid #E2E8F0", background: "#fff", color: KAPPA.graphite, borderRadius: 9, padding: "8px 13px", fontSize: 13.5, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
-  followPickOn: { background: "#FEF4E2", borderColor: "#F59E0B", color: "#B45309" },
-  marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "11px", borderRadius: 10, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 14, fontWeight: 700, fontFamily: FONT },
-  marketingBtnSent: { background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}` },
-  marketingHint: { color: "#94A3B8", fontSize: 12.5, marginTop: 6, textAlign: "center" },
-  aiSummaryResult: { marginTop: 14, background: "#fff", borderRadius: 10, padding: "12px 14px", border: `1px solid ${KAPPA.teal}33` },
-  journeyPromo: { background: `linear-gradient(135deg, ${KAPPA.tealSoft}, #F0FBFC)`, borderRadius: 14, padding: "18px", marginBottom: 18, border: `1px solid ${KAPPA.teal}22` },
-  promoHead: { display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 700, color: KAPPA.tealDark, marginBottom: 18 },
-  stageSwitch: { marginTop: -4, marginBottom: 20 },
-  dangerZone: { marginTop: 22, paddingTop: 16, borderTop: "1px solid #F1F5F9", display: "flex", justifyContent: "flex-start" },
-  binBox: { width: 560, maxWidth: "94vw", maxHeight: "82vh", background: "#fff", borderRadius: 16, display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 18px 50px rgba(0,0,0,0.18)" },
-  binHead: { display: "flex", alignItems: "center", justifyContent: "space-between", flexDirection: "row-reverse", padding: "14px 18px", borderBottom: "1px solid #F1F5F9" },
-  binBody: { padding: "10px 18px 18px", overflowY: "auto" },
-  binRow: { display: "flex", alignItems: "center", gap: 12, padding: "12px 2px", borderBottom: "1px solid #F8FAFC" },
+  meetingLinkOpen: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 14, fontWeight: 700, color: KAPPA.tealDark, textDecoration: "none", margin: "-4px 0 14px" },
+  marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "8px 14px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}66`, fontSize: 15, fontWeight: 700, fontFamily: FONT, minHeight: 42 },
+  marketingBtnSent: { background: "#F3FBF7", color: "#047857", border: "1.5px solid #BBE5D3" },
+  aiSummaryResult: { background: "#F8FAFC", borderRadius: 10, padding: "12px 14px", border: `1px solid ${KAPPA.teal}33`, margin: "0 0 14px" },
+  journeyPromo: { background: `linear-gradient(135deg, ${KAPPA.tealSoft}, #F0FBFC)`, borderRadius: 14, padding: "15px 16px", marginBottom: 0, border: `1px solid ${KAPPA.teal}22`, marginTop: 16 },
+  promoHead: { display: "flex", alignItems: "center", gap: 7, fontSize: 15, fontWeight: 700, color: KAPPA.tealDark, marginBottom: 12, justifyContent: "space-between", flexWrap: "wrap" },
+  dangerZone: { marginTop: 10, paddingTop: 16, borderTop: "1px solid #F1F5F9", display: "flex", justifyContent: "flex-start" },
+  binRow: { display: "flex", alignItems: "center", gap: 12, padding: "13px 2px", borderBottom: "1px solid #F8FAFC" },
   binName: { fontSize: 14.5, fontWeight: 700, color: KAPPA.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
-  binMeta: { fontSize: 12.5, color: "#94A3B8", marginTop: 3 },
-  binReason: { fontSize: 12.5, color: "#64748B", marginTop: 2 },
-  restoreBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: `1px solid ${KAPPA.teal}55`, borderRadius: 9, padding: "8px 14px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
-  deleteBtn: { display: "inline-flex", alignItems: "center", gap: 7, background: "#FEF2F2", color: "#EF4444", border: "1px solid #FECACA", borderRadius: 9, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  switchLabel: { fontSize: 13, fontWeight: 600, color: KAPPA.graphite, marginBottom: 10 },
+  binMeta: { fontSize: 14, color: KAPPA.sub, marginTop: 3 },
+  binReason: { fontSize: 14, color: KAPPA.sub, marginTop: 2 },
+  restoreBtn: { display: "inline-flex", alignItems: "center", gap: 6, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: `1px solid ${KAPPA.teal}55`, borderRadius: 9, padding: "8px 14px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, flexShrink: 0 },
+  deleteBtn: { display: "inline-flex", alignItems: "center", gap: 7, background: "#FEF2F2", color: "#B42318", border: "1px solid #FECACA", borderRadius: 9, padding: "9px 16px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   // All seven stages on one row: equal-width buttons, a two-word label wraps
   // inside its button instead of pushing the row onto a second line.
   switchBtns: { display: "flex", gap: 5 },
-  switchBtn: { flex: "1 1 0", minWidth: 0, minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", lineHeight: 1.25, border: "2px solid transparent", borderRadius: 9, padding: "6px 4px", fontSize: 12.5, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
-  switchBtnMobile: { fontSize: 11, padding: "5px 2px", minHeight: 42 },
+  switchBtn: { flex: "1 1 0", minWidth: 0, minHeight: 46, display: "flex", alignItems: "center", justifyContent: "center", textAlign: "center", lineHeight: 1.25, border: "2px solid transparent", borderRadius: 9, padding: "6px 4px", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
   centerState: { display: "flex", flexDirection: "column", alignItems: "center", gap: 14, padding: "70px 20px", textAlign: "center" },
-  stateText: { fontSize: 14, color: "#94A3B8", maxWidth: 340, lineHeight: 1.6 },
-  retryBtn: { border: "none", borderRadius: 9, padding: "10px 20px", background: KAPPA.teal, color: "#fff", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
+  stateText: { fontSize: 14, color: KAPPA.sub, maxWidth: 340, lineHeight: 1.6 },
+  retryBtn: { border: "none", borderRadius: 9, padding: "10px 20px", background: KAPPA.action, color: "#fff", fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
   field: { marginBottom: 14, flex: "1 1 160px", minWidth: 0 },
   fieldRow: { display: "flex", gap: 12, flexWrap: "wrap" },
-  fieldLabel: { display: "block", fontSize: 13.5, fontWeight: 600, color: KAPPA.graphite, marginBottom: 6 },
-  input: { width: "100%", padding: "10px 12px", borderRadius: 9, border: "1.5px solid #E2E8F0", fontSize: 15, fontFamily: FONT, color: KAPPA.ink, background: "#fff", transition: "all .15s" },
-  saveBtn: { width: "100%", padding: "13px", borderRadius: 11, background: KAPPA.teal, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 6 },
+  fieldLabel: { display: "block", fontSize: 14, fontWeight: 600, color: KAPPA.graphite, marginBottom: 6 },
+  input: { width: "100%", padding: "11px 13px", borderRadius: 9, border: "1.5px solid #E2E8F0", fontSize: 16, fontFamily: FONT, color: KAPPA.ink, background: "#fff", transition: "all .15s" },
+  saveBtn: { width: "100%", padding: "13px", borderRadius: 11, background: KAPPA.action, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 6 },
   cancelBtn: { padding: "13px 20px", borderRadius: 11, background: "#F1F5F9", color: KAPPA.graphite, border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, marginTop: 6 },
-  editBtn: { display: "inline-flex", alignItems: "center", gap: 6, padding: "8px 13px", borderRadius: 9, background: KAPPA.tealSoft, color: KAPPA.tealDark, border: "none", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT },
-  reasonBox: { background: "#F8FAFC", borderRadius: 12, padding: "15px 16px", marginBottom: 18 },
-  reasonBtns: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 4 },
-  reasonBtn: { border: "none", borderRadius: 9, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", fontFamily: FONT, transition: "all .15s" },
-  toast: { position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", color: "#fff", padding: "12px 20px", borderRadius: 11, fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, zIndex: 200, boxShadow: "0 8px 24px rgba(0,0,0,0.2)", animation: "toastIn .2s ease" },
+  toast: { position: "fixed", bottom: 24, left: "50%", transform: "translateX(-50%)", color: "#fff", padding: "12px 20px", borderRadius: 11, fontSize: 15, fontWeight: 600, display: "flex", alignItems: "center", gap: 8, zIndex: 300, boxShadow: "0 8px 24px rgba(0,0,0,0.2)", animation: "toastIn .2s ease", maxWidth: "min(560px, calc(100vw - 28px))", width: "max-content", lineHeight: 1.45, direction: "rtl" },
+  // ---- shared pieces ----
+  pageHeadRow: { display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 14, flexWrap: "wrap", marginBottom: 22 },
+  block: { marginBottom: 20 },
+  blockHead: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 8 },
+  blockTitle: { fontSize: 17, fontWeight: 700, color: KAPPA.ink, margin: "0 0 10px" },
+  quietLink: { background: "none", border: "none", padding: "6px 2px", color: KAPPA.sub, fontSize: 14, fontWeight: 600, fontFamily: FONT, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 },
+  mainBtn: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 46, padding: "10px 20px", borderRadius: 11, border: "none", background: KAPPA.action, color: "#fff", fontSize: 16, fontWeight: 700, fontFamily: FONT, cursor: "pointer", lineHeight: 1.3 },
+  mainBtnOff: { background: "#E2E8F0", color: KAPPA.sub, cursor: "not-allowed" },
+  sideBtn: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 46, padding: "10px 20px", borderRadius: 11, border: `1.5px solid ${KAPPA.action}`, background: "#fff", color: KAPPA.action, fontSize: 16, fontWeight: 700, fontFamily: FONT, cursor: "pointer", lineHeight: 1.3 },
+  smallMain: { minHeight: 40, padding: "7px 18px", fontSize: 15, marginTop: 8 },
+  stageChip: { display: "inline-block", fontSize: 14, fontWeight: 700, padding: "4px 12px", borderRadius: 20, whiteSpace: "nowrap", flexShrink: 0 },
+  saveFailed: { display: "flex", alignItems: "center", gap: 7, color: "#B42318", fontSize: 14, fontWeight: 600, marginTop: 8 },
+  tabBtnOn: { color: KAPPA.tealDark, borderBottomColor: KAPPA.action, fontWeight: 800 },
+  // ---- windows ----
+  dialogBack: { position: "fixed", inset: 0, background: "rgba(20,25,32,0.5)", display: "grid", placeItems: "center", zIndex: 120, padding: 14, direction: "rtl" },
+  dialogBox: { width: "100%", maxWidth: 430, maxHeight: "calc(100dvh - 28px)", overflowY: "auto", background: "#fff", borderRadius: 18, padding: "20px 22px 18px", boxShadow: "0 20px 60px rgba(0,0,0,0.25)", outline: "none", textAlign: "right" },
+  dialogHead: { display: "flex", alignItems: "flex-start", gap: 12, marginBottom: 16 },
+  dialogTitle: { fontSize: 21, fontWeight: 800, color: KAPPA.ink, margin: 0, lineHeight: 1.3 },
+  dialogSub: { fontSize: 15, color: KAPPA.sub, marginTop: 3, lineHeight: 1.5 },
+  dialogX: { width: 38, height: 38, borderRadius: 10, border: "none", background: "#F1F4F8", color: KAPPA.graphite, display: "grid", placeItems: "center", cursor: "pointer", flexShrink: 0 },
+  dialogText: { fontSize: 16, lineHeight: 1.6, color: KAPPA.graphite, margin: "0 0 14px" },
+  dialogLabel: { display: "block", fontSize: 15, fontWeight: 600, color: KAPPA.sub, margin: "16px 0 7px" },
+  dialogNote: { fontSize: 14, color: KAPPA.sub, lineHeight: 1.55, marginTop: 9 },
+  dialogBtns: { display: "flex", flexDirection: "column", gap: 10, marginTop: 18 },
+  checkRow: { display: "flex", alignItems: "center", gap: 12, padding: "12px 0", borderBottom: "1px solid #EEF2F6", marginBottom: 8 },
+  checkDot: { width: 28, height: 28, borderRadius: "50%", background: "#E6F6EE", color: "#047857", display: "grid", placeItems: "center", flexShrink: 0 },
+  checkDotBad: { background: "#FDECEA", color: "#B42318" },
+  checkLabel: { fontSize: 15, color: KAPPA.sub, width: 62, flexShrink: 0 },
+  checkValue: { flex: 1, minWidth: 0, fontSize: 16, fontWeight: 700, color: KAPPA.ink, overflowWrap: "anywhere" },
+  segRow: { display: "flex", gap: 4, background: "#EEF2F6", borderRadius: 12, padding: 4 },
+  segBtn: { flex: 1, minHeight: 42, border: "none", borderRadius: 9, background: "transparent", color: KAPPA.sub, fontSize: 16, fontWeight: 600, fontFamily: FONT, cursor: "pointer" },
+  segBtnOn: { background: KAPPA.action, color: "#fff", fontWeight: 700 },
+  pillRow: { display: "flex", flexWrap: "wrap", gap: 8 },
+  pill: { minHeight: 40, padding: "7px 15px", borderRadius: 22, border: "1.5px solid #CBD5E1", background: "#fff", color: KAPPA.ink, fontSize: 15, fontWeight: 600, fontFamily: FONT, cursor: "pointer" },
+  pillOn: { background: KAPPA.action, borderColor: KAPPA.action, color: "#fff" },
+  reasonGrid: { display: "flex", flexWrap: "wrap", gap: 8 },
+  reasonPick: { minHeight: 40, padding: "7px 14px", borderRadius: 10, border: "1.5px solid #CBD5E1", background: "#fff", color: KAPPA.ink, fontSize: 15, fontWeight: 600, fontFamily: FONT, cursor: "pointer" },
+  leaveRow: { display: "flex", alignItems: "center", justifyContent: "center", gap: 10, marginTop: 12, fontSize: 14, fontWeight: 600, color: KAPPA.ink, flexWrap: "wrap" },
+  linkDanger: { background: "none", border: "none", padding: 4, color: "#B42318", fontSize: 14, fontWeight: 700, fontFamily: FONT, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 },
+  // ---- search ----
+  searchPanel: { position: "absolute", top: "calc(100% + 8px)", right: 0, left: 0, zIndex: 95, background: "#fff", borderRadius: 13, border: "1px solid #E2E8F0", boxShadow: "0 14px 36px rgba(0,0,0,0.16)", overflow: "hidden", maxHeight: "70vh", overflowY: "auto" },
+  searchRow: { width: "100%", display: "flex", alignItems: "center", gap: 12, padding: "11px 15px", border: "none", borderBottom: "1px solid #F1F5F9", background: "#fff", cursor: "pointer", fontFamily: FONT, textAlign: "right" },
+  searchName: { display: "block", fontSize: 16, fontWeight: 700, color: KAPPA.ink },
+  searchMeta: { display: "block", fontSize: 14, color: KAPPA.sub, marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  searchEmpty: { padding: "14px 16px", fontSize: 15, color: KAPPA.sub },
+  dueBadgePart: { fontVariantNumeric: "tabular-nums", color: KAPPA.tealDark },
+  dueBadgeLate: { color: "#B42318" },
+  // ---- what has to be done ----
+  workHead: { display: "flex", alignItems: "center", gap: 9, fontSize: 19, fontWeight: 800, margin: "0 0 10px" },
+  workCount: { fontSize: 14, fontWeight: 700, color: KAPPA.sub, background: "#E9EDF2", borderRadius: 20, padding: "2px 10px" },
+  workList: { display: "flex", flexDirection: "column", gap: 10 },
+  workEmpty: { background: "#fff", borderRadius: 14, padding: "18px 20px", fontSize: 15, color: KAPPA.sub, boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
+  workRow: { background: "#fff", borderRadius: 14, padding: "15px 18px", boxShadow: "0 1px 3px rgba(0,0,0,0.05)" },
+  workTop: { display: "flex", alignItems: "center", gap: 10, minWidth: 0 },
+  workName: { background: "none", border: "none", padding: 0, fontFamily: FONT, fontSize: 18, fontWeight: 700, color: KAPPA.ink, cursor: "pointer", textAlign: "right", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" },
+  workChip: { fontSize: 14, fontWeight: 700, borderRadius: 20, padding: "3px 12px", background: "#EEF2F6", color: KAPPA.graphite, whiteSpace: "nowrap", flexShrink: 0 },
+  workChipLate: { background: "#FDECEA", color: "#B42318" },
+  workChipToday: { background: KAPPA.tealSoft, color: KAPPA.tealDark },
+  workMeta: { fontSize: 15, color: KAPPA.sub, marginTop: 4, lineHeight: 1.5 },
+  workNote: { fontSize: 14, color: KAPPA.sub, marginTop: 3, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  workBtns: { display: "flex", alignItems: "stretch", gap: 8, flexShrink: 0 },
+  workBtn: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, minHeight: 42, padding: "8px 14px", borderRadius: 10, border: "1.5px solid #CBD5E1", background: "#fff", color: KAPPA.ink, fontSize: 15, fontWeight: 600, fontFamily: FONT, cursor: "pointer", textDecoration: "none", whiteSpace: "nowrap" },
+  workDo: { background: KAPPA.action, borderColor: KAPPA.action, color: "#fff", fontWeight: 700 },
+  workSnooze: { color: KAPPA.sub },
+  barRowBtn: { width: "100%", display: "flex", alignItems: "center", gap: 14, padding: "11px 22px", border: "none", background: "transparent", cursor: "pointer", fontFamily: FONT, textAlign: "right" },
+  // ---- board and list ----
+  iconAct: { width: 36, height: 36, borderRadius: 9, border: "1px solid #D8E0E8", background: "#fff", color: KAPPA.tealDark, display: "inline-grid", placeItems: "center", cursor: "pointer", padding: 0, flexShrink: 0, textDecoration: "none" },
+  cardActs: { display: "flex", gap: 7, marginTop: 10 },
+  leadTagBad: { background: "#FEF2F2", color: "#B91C1C" },
+  doneBar: { width: "100%", display: "flex", alignItems: "center", gap: 8, padding: "14px 16px", border: "none", borderTop: "1px solid #E8EDF2", background: "#F8FAFC", color: KAPPA.sub, fontSize: 15, fontWeight: 700, fontFamily: FONT, cursor: "pointer" },
+  mList: { background: "#fff", borderRadius: 14, boxShadow: "0 1px 3px rgba(0,0,0,0.05)", overflow: "hidden", marginTop: 14 },
+  mRow: { display: "flex", alignItems: "center", gap: 8, padding: "10px 12px", borderBottom: "1px solid #EEF2F6" },
+  mRowMain: { flex: 1, minWidth: 0, background: "none", border: "none", padding: "2px 0", fontFamily: FONT, textAlign: "right", cursor: "pointer" },
+  mRowName: { display: "block", fontSize: 17, fontWeight: 700, color: KAPPA.ink },
+  mRowMeta: { display: "flex", alignItems: "center", flexWrap: "wrap", gap: "4px 9px", marginTop: 5, fontSize: 14, color: KAPPA.sub },
+  // ---- lead card ----
+  cardTop: { paddingBottom: 18, marginBottom: 18, borderBottom: "1px solid #EEF2F6" },
+  nextRow: { display: "flex", alignItems: "center", gap: 14, marginTop: 14, background: "#F8FAFC", borderRadius: 12, padding: "12px 15px" },
+  nextWhen: { fontSize: 14, fontWeight: 600, color: "inherit", opacity: 0.85 },
+  stagePickWrap: { position: "relative", display: "flex", border: "1.5px solid", borderRadius: 11 },
+  stagePick: { appearance: "none", WebkitAppearance: "none", width: "100%", minHeight: 46, border: "none", background: "transparent", fontFamily: FONT, fontSize: 17, fontWeight: 700, padding: "8px 14px 8px 40px", cursor: "pointer" },
+  stagePickArrow: { position: "absolute", left: 13, top: "50%", transform: "translateY(-50%)", pointerEvents: "none" },
+  fold: { borderTop: "1px solid #EEF2F6" },
+  foldHead: { width: "100%", display: "flex", alignItems: "center", gap: 10, minHeight: 54, padding: "8px 0", background: "none", border: "none", fontFamily: FONT, textAlign: "right", cursor: "pointer" },
+  foldTitle: { fontSize: 17, fontWeight: 700, color: KAPPA.ink, whiteSpace: "nowrap" },
+  foldSummary: { fontSize: 14, color: KAPPA.sub, minWidth: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
+  foldBody: { padding: "2px 0 18px" },
+  timeInput: { fontFamily: FONT, fontSize: 15, fontWeight: 700, padding: "3px 6px", margin: "-4px -6px", border: "1px solid transparent", borderRadius: 7, color: KAPPA.ink, background: "transparent", maxWidth: 130 },
+  referBtn: { display: "inline-flex", alignItems: "center", gap: 8, marginTop: 12, minHeight: 42, padding: "8px 15px", borderRadius: 10, border: `1.5px solid ${KAPPA.teal}88`, background: KAPPA.tealSoft, color: KAPPA.tealDark, fontSize: 15, fontWeight: 700, fontFamily: FONT, cursor: "pointer" },
+  feeRow: { display: "flex", gap: 5, flexWrap: "wrap" },
+  feeBtn: { minHeight: 34, padding: "4px 12px", borderRadius: 8, border: "1.5px solid #CBD5E1", background: "#fff", color: KAPPA.graphite, fontSize: 14, fontWeight: 600, fontFamily: FONT, cursor: "pointer", whiteSpace: "nowrap" },
+  feeBtnOn: { background: KAPPA.action, borderColor: KAPPA.action, color: "#fff" },
+  addTaskBox: { background: "#F8FAFC", borderRadius: 12, padding: 14, margin: "8px 0" },
+  typeRow: { display: "flex", alignItems: "center", gap: 12, padding: "10px 26px", borderTop: "1px solid #F1F5F9" },
+  lockedNote: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 14, color: KAPPA.sub },
+  dupLink: { width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 7, padding: "9px 12px", borderRadius: 9, border: "1px solid #FCD34D", background: "#fff", color: "#7C2D12", fontSize: 15, fontWeight: 600, fontFamily: FONT, textAlign: "right", cursor: "pointer" },
+  moreBtn: { display: "flex", alignItems: "center", gap: 7, width: "100%", padding: "10px 0", marginBottom: 8, background: "none", border: "none", color: KAPPA.tealDark, fontSize: 15, fontWeight: 700, fontFamily: FONT, cursor: "pointer", textAlign: "right" },
+  // ---- journey ----
+  journeyNow: { display: "flex", alignItems: "center", gap: 16, marginTop: 18, paddingTop: 16, borderTop: "1px solid #EEF2F6" },
+  journeyWait: { fontSize: 17, fontWeight: 700, color: KAPPA.ink, lineHeight: 1.4 },
+  journeyDays: { fontSize: 15, color: KAPPA.sub, marginTop: 2 },
+  journeyBtns: { display: "flex", alignItems: "center", gap: 12, flexShrink: 0 },
+  journeyBtn: { minHeight: 44, fontSize: 15 },
+  jDotSmall: { width: 28, height: 28, fontSize: 14 },
+  jNow: { fontSize: 15, color: KAPPA.ink, marginTop: 10 },
+  // ---- phone ----
+  moreBack: { position: "fixed", inset: 0, zIndex: 89, background: "rgba(20,25,32,0.45)", display: "flex", alignItems: "flex-end" },
+  moreSheet: { width: "100%", background: "#fff", borderRadius: "18px 18px 0 0", padding: "12px 12px calc(76px + env(safe-area-inset-bottom))", boxShadow: "0 -10px 30px rgba(0,0,0,0.18)" },
+  moreItem: { width: "100%", display: "flex", alignItems: "center", gap: 14, minHeight: 52, padding: "8px 14px", border: "none", borderRadius: 11, background: "transparent", color: KAPPA.ink, fontSize: 17, fontWeight: 600, fontFamily: FONT, cursor: "pointer", textAlign: "right" },
+  moreItemOn: { background: KAPPA.tealSoft, color: KAPPA.tealDark },
+  toastMobile: { bottom: "calc(78px + env(safe-area-inset-bottom))", width: "calc(100vw - 28px)", maxWidth: "none" },
 };
