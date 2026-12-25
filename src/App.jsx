@@ -2425,9 +2425,13 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
           <h1 style={styles.pageTitle}>{campaign.name}</h1>
         )}
         <div style={styles.detailActions}>
-          <button style={styles.campToggleBtn} onClick={() => { setNameDraft(campaign.name); setRenaming(true); }}>
-            <Pencil size={14} /> שנה שם
-          </button>
+          {sameName(campaign.name, REFERRAL_CAMPAIGN)
+            ? <span style={styles.lockedNote}><Lock size={14} /> השם קבוע. טופס ההפניה נשען עליו</span>
+            : (
+              <button style={styles.campToggleBtn} onClick={() => { setNameDraft(campaign.name); setRenaming(true); }}>
+                <Pencil size={14} /> שנה שם
+              </button>
+            )}
           <button
             style={{ ...styles.campToggleBtn, opacity: busy === campaign.campaign_id ? 0.5 : 1,
               background: campaign.active ? "#F1F5F9" : KAPPA.tealSoft,
