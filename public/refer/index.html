@@ -346,68 +346,21 @@
   <script>
   (function () {
     // ------------------------------------------------------------------
-    // Public referral form. Creates a lead through the same n8n webhooks the
-    // CRM uses: add → then update with the owner and a call task (the add
-    // webhook stores a fixed column set without them) → notify the assignee.
+    // Public referral form. One request to n8n (Kappa CRM - API, crm/referral),
+    // which can do only one thing: add a new lead with a call task for Ofer and
+    // tell the team. Nothing about existing leads is reachable from here.
     // ------------------------------------------------------------------
-    var API_BASE = "https://ariebitton.app.n8n.cloud/webhook";
-    var API = {
-      add: API_BASE + "/crm/lead/add",
-      update: API_BASE + "/crm/lead/update",
-      notify: API_BASE + "/crm/notify"
-    };
-    var CAMPAIGN = "הפניה";
-    var SOURCE = "referral_form";
-    // Referred leads are followed up by the same default handler as any
-    // automatically created call task in the CRM.
-    var OWNER = "ofer@kappainv.com";
-    var CALL_TITLE = "שיחה";
+    var REFERRAL_URL = "https://ariebitton.app.n8n.cloud/webhook/crm/referral";
     var REMEMBER_KEY = "kappa_referrer";
     var loadedAt = Date.now();
 
     var $ = function (id) { return document.getElementById(id); };
     var form = $("form"), done = $("done"), btn = $("submitBtn"), alertBox = $("alert");
 
-    // ---- dates (Israel time) ----
-    function pad(n) { return (n < 10 ? "0" : "") + n; }
-    function fmtDMY(d) { return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + "/" + d.getFullYear(); }
-    function israelNow() {
-      var parts = {};
-      new Intl.DateTimeFormat("en-GB", {
-        timeZone: "Asia/Jerusalem", year: "numeric", month: "2-digit", day: "2-digit",
-        hour: "2-digit", hourCycle: "h23"
-      }).formatToParts(new Date()).forEach(function (p) { parts[p.type] = p.value; });
-      return {
-        date: new Date(Number(parts.year), Number(parts.month) - 1, Number(parts.day)),
-        hour: Number(parts.hour)
-      };
-    }
-    // Same working day if it arrives before 17:00 Sun–Thu; otherwise the next
-    // Sun–Thu, so it lands in that morning's "calls for today".
-    function nextCallDate() {
-      var now = israelNow();
-      var d = new Date(now.date.getTime());
-      if (now.hour >= 17) d.setDate(d.getDate() + 1);
-      while (d.getDay() === 5 || d.getDay() === 6) d.setDate(d.getDate() + 1);
-      return d;
-    }
-
     // ---- phones ----
     function digits(s) { return String(s || "").replace(/\D/g, ""); }
     function validPhone(s) { return digits(s).length >= 9; }
-    // Israeli numbers are stored as 05X-XXX-XXXX / 0X-XXX-XXXX: the dashes keep
-    // Google Sheets from turning them into numbers and dropping the leading 0.
-    function normPhone(s) {
-      var raw = String(s || "").trim();
-      var d = digits(raw);
-      if (/^972\d{8,9}$/.test(d) && /^\+?\s*972/.test(raw.replace(/[\s()-]/g, ""))) d = "0" + d.slice(3);
-      if (/^0[57]\d{8}$/.test(d)) return d.slice(0, 3) + "-" + d.slice(3, 6) + "-" + d.slice(6);
-      if (/^0[23489]\d{7}$/.test(d)) return d.slice(0, 2) + "-" + d.slice(2, 5) + "-" + d.slice(5);
-      if (/^[57]\d{8}$/.test(d) && raw.charAt(0) !== "+") return normPhone("0" + d);
-      return raw;
-    }
     function validEmail(s) { return !s || /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s); }
-    function oneLine(s) { return String(s || "").replace(/\s*\n+\s*/g, " · ").replace(/\s+/g, " ").trim(); }
 
     // ---- remembered referrer / personal link ----
     function storageGet() { try { return JSON.parse(localStorage.getItem(REMEMBER_KEY) || "null"); } catch (e) { return null; } }
@@ -466,18 +419,6 @@
       });
     });
 
-    function post(url, body) {
-      return fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      }).then(function (res) {
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return res.json().catch(function () { return {}; });
-      });
-    }
-    function newTaskId() { return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
-
     function showDone(leadName) {
       form.hidden = true;
       done.hidden = false;
@@ -500,59 +441,27 @@
       // Bots: a filled hidden field or a near-instant submit get a fake success.
       if ($("website").value || Date.now() - loadedAt < 2500) { showDone(leadName); return; }
 
-      var refName = $("refName").value.trim();
-      var refPhone = normPhone($("refPhone").value);
-      var today = fmtDMY(israelNow().date);
-      var due = fmtDMY(nextCallDate());
-      var notes = oneLine($("notes").value);
-      // The phone sits in a left-to-right isolate so it reads correctly inside
-      // the Hebrew note.
-      var summary = "[" + today + "] הופנה דרך טופס ההפניות ע״י " + refName + " (\u2066" + refPhone + "\u2069)";
-      if (notes) summary += "\n[" + today + "] מהמפנה: " + notes;
-
-      var lead = {
-        name: leadName,
-        phone: normPhone($("phone").value),
-        email: $("email").value.trim(),
-        stage: "new",
-        campaign: CAMPAIGN,
-        referrer: refName,
-        amount: "", track: "", investments: "",
-        meeting_date: "", last_contact: "",
-        next_call: due,
-        summary: summary,
-        source: SOURCE
-      };
-
+      var refName = $("refName").value.trim(), refPhone = $("refPhone").value.trim();
       btn.disabled = true;
       btn.innerHTML = '<span class="spinner" aria-hidden="true"></span>שולח…';
-
-      post(API.add, lead).then(function (created) {
+      fetch(REFERRAL_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: leadName, phone: $("phone").value.trim(), email: $("email").value.trim(), notes: $("notes").value.trim(),
+          ref_name: refName, ref_phone: refPhone
+        })
+      }).then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      }).then(function (out) {
+        if (!out || out.ok !== true) throw new Error((out && out.reason) || "refused");
         storageSet({ name: refName, phone: refPhone });
-        var id = created && created.id != null ? String(created.id) : "";
         showDone(leadName);
-        if (!id) return;
-        var task = {
-          id: newTaskId(), title: CALL_TITLE, type: "call", due: due, owner: OWNER,
-          done: false, created_at: today, auto: true
-        };
-        var full = Object.assign({}, lead, created, {
-          id: id, owner: OWNER, tasks: JSON.stringify([task]), stage_since: today
-        });
-        // The lead already exists at this point; these two only enrich it, so
-        // a failure here is not shown to the referrer.
-        post(API.update, full).then(function () {
-          var actorName = "טופס הפניות · " + refName;
-          post(API.notify, { event: "task_assigned", actor: "", payload: {
-            to: OWNER, task_title: CALL_TITLE, lead_name: leadName, due: due,
-            campaign: CAMPAIGN, actor_name: actorName
-          } }).catch(function () {});
-          post(API.notify, { event: "lead_new", actor: "", payload: {
-            lead_name: leadName, campaign: CAMPAIGN, actor_name: actorName
-          } }).catch(function () {});
-        }).catch(function () {});
-      }).catch(function () {
-        alertBox.textContent = "השליחה נכשלה. בדקו את החיבור לאינטרנט ונסו שוב בעוד רגע.";
+      }).catch(function (err) {
+        alertBox.textContent = err && err.message === "missing_fields"
+          ? "אחד הפרטים לא תקין. בדקו את השמות ואת מספרי הטלפון ונסו שוב."
+          : "השליחה נכשלה. בדקו את החיבור לאינטרנט ונסו שוב בעוד רגע.";
         alertBox.classList.add("show");
       }).then(function () {
         btn.disabled = false;
