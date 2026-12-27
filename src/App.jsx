@@ -410,29 +410,40 @@ function feeTasks(lead, owner) {
 // n8n journey workflow), so both sides of a phone call look at the same step.
 const JOURNEY = ["ברוכים הבאים", "חתימה על ההסכם", "העברת סכום ההשקעה", "אישור קבלת ההשקעה", "יצירת גישה לחשבון ההשקעה", "סיום"];
 const JOURNEY_LAST = JOURNEY.length;
+// Kappa stopped using Agora in December 2026 and is building a system of its own.
+// Until it opens there is no step 5: the investor confirms that the money arrived,
+// and the last email goes out. When the system is ready, change this to true
+// together with PORTAL_OPEN in the n8n journey workflow ("Match Investor Row").
+const PORTAL_OPEN = false;
+const JOURNEY_WAY = JOURNEY.map((label, i) => ({ n: i + 1, label })).filter((s) => s.n !== 5 || PORTAL_OPEN);
+// The sheet keeps the numbers 1 to 6; on the screen the steps are counted as the
+// investor sees them, so without step 5 the last one is number 5.
+const stepNo = (n) => JOURNEY_WAY.findIndex((s) => s.n >= n) + 1 || JOURNEY_WAY.length;
+const stepAfter = (n) => (JOURNEY_WAY.find((s) => s.n > n) || { n: JOURNEY_LAST }).n;
+const stepBefore = (n) => JOURNEY_WAY.filter((s) => s.n < n).reduce((last, s) => s.n, 0);
 // journey_stage = the last email that went out, journey_done = the last step the
 // investor confirmed. What that means right now: whose move it is, what they
 // have to do, and which email goes out next.
 const JOURNEY_WAIT = {
   1: "שיאשר את הסכום והמסלולים", 2: "שיחתום על ההסכם", 3: "שיעביר את הכסף",
-  4: "שיאשר שקיבל את העדכון", 5: "שייכנס ל-Agora",
+  4: "שיאשר שקיבל את העדכון", 5: "שייכנס לאזור האישי",
 };
 // To send email n, this is what Kappa has to have done first.
 const JOURNEY_SEND = {
   1: { todo: "להתחיל את הליווי", button: "התחל ליווי" },
-  2: { todo: "להכין ולשלוח את ההסכם ב-Smallpdf", button: "ההסכם נשלח ב-Smallpdf", ask: "ההסכם כבר נשלח למשקיע דרך Smallpdf?", tells: "ההסכם בדרך אליו, ואיך חותמים" },
-  3: { todo: "לוודא שכל הצדדים חתמו", button: "כל הצדדים חתמו", ask: "ההסכם חתום על ידי כל הצדדים?", tells: "ההסכם חתום, ועם פרטי החשבון להעברה" },
-  4: { todo: "לבדוק שהכסף הגיע לחשבון", button: "הכסף הגיע", ask: "כל סכום ההשקעה הגיע לחשבון של קאפה?", tells: "הכסף התקבל. הליד יעבור ל\"סגר\"" },
-  6: { todo: "", button: "לשלוח את המייל האחרון", ask: "לשלוח את המייל האחרון?", tells: "מה צפוי מכאן והלאה, ומתי מגיע הכסף" },
-  5: { todo: "לפתוח גישה ב-Agora ולשלוח הזמנה", button: "הגישה ל-Agora מוכנה", ask: "נפתחה למשקיע גישה ב-Agora ונשלחה אליו הזמנה?", tells: "הגישה מוכנה, ואיך נכנסים" },
+  2: { todo: "להכין ולשלוח את ההסכם ב-Smallpdf", button: "ההסכם נשלח ב-Smallpdf", ask: "ההסכם כבר נשלח למשקיע דרך Smallpdf?", tells: "שההסכם בדרך אליו, ואיך חותמים" },
+  3: { todo: "לוודא שכל הצדדים חתמו", button: "כל הצדדים חתמו", ask: "ההסכם חתום על ידי כל הצדדים?", tells: "שההסכם חתום, ועם פרטי החשבון להעברה" },
+  4: { todo: "לבדוק שהכסף הגיע לחשבון", button: "הכסף הגיע", ask: "כל סכום ההשקעה הגיע לחשבון של קאפה?", tells: "שהכסף התקבל. הליד יעבור ל\"סגר\"" },
+  5: { todo: "לפתוח אזור אישי ולשלוח הזמנה", button: "האזור האישי מוכן", ask: "נפתח למשקיע אזור אישי, ונשלחה אליו הזמנה?", tells: "שהאזור האישי מוכן, ואיך נכנסים" },
+  6: { todo: "לשלוח את המייל האחרון", button: "לשלוח את המייל האחרון", ask: "לשלוח את המייל האחרון?", tells: "מה צפוי מכאן והלאה, לפי המסלולים שלו", yes: "לשלוח" },
 };
 function journeyState(lead) {
   const sent = Number(lead && lead.journey_stage) || 0;
   const done = Number(lead && lead.journey_done) || 0;
   if (sent >= JOURNEY_LAST) return { sent, done, state: "finished" };
   if (sent <= 0) return { sent, done, state: "idle", next: 1 };
-  if (done >= sent) return { sent, done, state: "ours", next: sent + 1 };
-  return { sent, done, state: "theirs", next: sent + 1 };
+  if (done >= sent) return { sent, done, state: "ours", next: stepAfter(sent) };
+  return { sent, done, state: "theirs", next: stepAfter(sent) };
 }
 // Who appears on the journey screen: everyone who said yes, and closed leads
 // whose journey has started and isn't over yet.
@@ -1532,14 +1543,16 @@ export default function App() {
   const sendJourneyStep = async (lead, n, again = false) => {
     setPrompt(null);
     if (!mayEdit()) return;
-    const patch = again ? {} : { journey_stage: n, journey_done: Math.max(Number(lead.journey_done) || 0, n - 1) };
+    const patch = again ? {} : { journey_stage: n, journey_done: Math.max(Number(lead.journey_done) || 0, stepBefore(n)) };
     const closes = !again && n === 4 && lead.stage !== "closed";
     if (closes) Object.assign(patch, { stage: "closed", stage_since: todayStr() });
     flash(`שולח מייל ל${dash(lead.name)}…`, "busy");
     try {
       await store.save(lead.id, patch, { send: async () => { await askServer(API.journeySend, { id: lead.id, stage: n, by: (session && session.email) || "", ...(again ? { again: true } : {}) }); } });
       if (closes) noteMove(lead, lead.stage || "", "closed");
-      flash(closes ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"` : `המייל של שלב ${n} נשלח ${again ? "שוב " : ""}ל${dash(lead.name)}`);
+      flash(closes ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"`
+        : n === JOURNEY_LAST && !again ? `המייל האחרון נשלח ל${dash(lead.name)}, והליווי הסתיים`
+        : `המייל של שלב ${stepNo(n)} נשלח ${again ? "שוב " : ""}ל${dash(lead.name)}`);
     } catch (e) {
       const why = (e && e.message) || "";
       const known = {
@@ -2031,7 +2044,7 @@ function JourneyPrompt({ lead, onCancel, onConfirm }) {
     </div>
   );
   return (
-    <Dialog title={paused ? "המשך ליווי" : "התחלת ליווי"} sub={paused ? `${lead.name} · הליווי נעצר בשלב ${j.sent} מתוך ${JOURNEY_LAST}` : `${lead.name} · זה מה שהמשקיע יקבל`} onClose={onCancel}>
+    <Dialog title={paused ? "המשך ליווי" : "התחלת ליווי"} sub={paused ? `${lead.name} · הליווי נעצר בשלב ${stepNo(j.sent)} מתוך ${JOURNEY_WAY.length}` : `${lead.name} · זה מה שהמשקיע יקבל`} onClose={onCancel}>
       {row(sum > 0 || typedSum > 0, "סכום", fmtMoney(sum || typedSum), "חסר")}
       {!sum && <input style={{ ...styles.input, marginBottom: 10 }} dir="ltr" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value)} placeholder="$100,000" aria-label="סכום ההשקעה" />}
       {row(mix.length > 0 || !!track, "מסלול", mix.length ? mix.map((r) => <div key={r.track}><bdi>{r.track}</bdi>{mix.length > 1 ? ` · ${fmtMoney(r.amount)}` : ""}{r.compound ? ", ריבית דריבית" : ""}</div>) : `${track}${compound ? ", ריבית דריבית" : ""}`, "עוד לא נבחר")}
@@ -2052,7 +2065,7 @@ function JourneyPrompt({ lead, onCancel, onConfirm }) {
       <div style={styles.dialogBtns}>
         {paused ? (
           <>
-            <MainBtn disabled={!complete} onClick={() => go({ resume: j.sent })}>להמשיך משלב {j.sent} ולשלוח שוב את המייל</MainBtn>
+            <MainBtn disabled={!complete} onClick={() => go({ resume: j.sent })}>להמשיך משלב {stepNo(j.sent)} ולשלוח שוב את המייל</MainBtn>
             <SideBtn disabled={!complete} style={complete ? {} : { opacity: 0.5 }} onClick={() => complete && go({ start: true })}>להתחיל מחדש מהמייל הראשון</SideBtn>
           </>
         ) : (
@@ -2074,15 +2087,15 @@ function JourneySendPrompt({ lead, n, onCancel, onConfirm }) {
   const early = j.state === "theirs";
   return (
     <Dialog title={step.ask || "לשלוח את המייל הבא?"} sub={`${lead.name}${Number(lead.amount) ? ` · ${fmtMoney(lead.amount)}` : ""}`} onClose={onCancel}>
-      <p style={styles.dialogText}>ברגע שתאשר, יישלח למשקיע מייל שמספר ש{step.tells}.</p>
+      <p style={styles.dialogText}>ברגע שתאשר, יישלח למשקיע מייל שמספר {step.tells}.</p>
       {early && (
         <div style={{ ...styles.dupBox, marginBottom: 4 }}>
           <AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} />
-          <div>המשקיע עוד לא אישר את שלב {j.sent}, "{JOURNEY[j.sent - 1]}". אפשר להתקדם גם בלי האישור שלו, אם זה כבר נעשה.</div>
+          <div>המשקיע עוד לא אישר את שלב {stepNo(j.sent)}, "{JOURNEY[j.sent - 1]}". {n === JOURNEY_LAST ? "אפשר לשלוח גם בלי האישור שלו." : "אפשר להתקדם גם בלי האישור שלו, אם זה כבר נעשה."}</div>
         </div>
       )}
       <div style={styles.dialogBtns}>
-        <MainBtn onClick={onConfirm}>{step.button}, לשלוח מייל</MainBtn>
+        <MainBtn onClick={onConfirm}>{step.yes || `${step.button}, לשלוח מייל`}</MainBtn>
         <SideBtn onClick={onCancel}>עוד לא</SideBtn>
       </div>
     </Dialog>
@@ -2092,7 +2105,7 @@ function JourneySendPrompt({ lead, n, onCancel, onConfirm }) {
 // The investor can't find the last email: the same one goes out once more.
 function JourneyAgainPrompt({ lead, n, onCancel, onConfirm }) {
   return (
-    <Dialog title="לשלוח שוב את המייל?" sub={`${lead.name} · שלב ${n} מתוך ${JOURNEY_LAST}, "${JOURNEY[n - 1]}"`} onClose={onCancel}>
+    <Dialog title="לשלוח שוב את המייל?" sub={`${lead.name} · שלב ${stepNo(n)} מתוך ${JOURNEY_WAY.length}, "${JOURNEY[n - 1]}"`} onClose={onCancel}>
       <p style={styles.dialogText}>אותו מייל, בלי שינוי, יישלח שוב אל <bdi dir="ltr">{lead.email}</bdi>.</p>
       <div style={styles.dialogBtns}>
         <MainBtn onClick={onConfirm}>לשלוח שוב</MainBtn>
@@ -4932,20 +4945,21 @@ function JourneyBoard({ leads, onOpen, onStart, onSend, onAgain, onFinish, canEd
     </div>
   );
 }
-// The six steps. Done ones are filled, the current one has a ring. On a narrow
+// The steps. Done ones are filled, the current one has a ring. On a narrow
 // card only the current step is named, so nothing has to be tiny.
 function JourneyBar({ lead, narrow }) {
   const isMobile = useIsMobile();
   const { sent, done } = journeyState(lead);
   const small = narrow || isMobile;
-  const at = Math.min(JOURNEY_LAST, Math.max(1, done >= sent ? done + 1 : sent));
+  const at = Math.min(JOURNEY_LAST, Math.max(1, done >= sent ? stepAfter(done) : sent));
+  const where = `שלב ${stepNo(at)} מתוך ${JOURNEY_WAY.length}`;
   return (
     <div>
-      <div style={styles.journeyBar} role="img" aria-label={`שלב ${at} מתוך ${JOURNEY_LAST}: ${JOURNEY[at - 1]}`}>
-        {JOURNEY.map((label, i) => {
-          const isDone = i < done, isNow = i === at - 1 && !isDone;
+      <div style={styles.journeyBar} role="img" aria-label={`${where}: ${JOURNEY[at - 1]}`}>
+        {JOURNEY_WAY.map(({ n, label }, i) => {
+          const isDone = n <= done, isNow = n === at && !isDone;
           return (
-            <React.Fragment key={i}>
+            <React.Fragment key={n}>
               <div style={{ ...styles.jStep, ...(small ? { width: "auto" } : {}) }}>
                 <div style={{
                   ...styles.jDot, ...(small ? styles.jDotSmall : {}),
@@ -4956,12 +4970,12 @@ function JourneyBar({ lead, narrow }) {
                 }}>{isDone ? <CheckCircle2 size={small ? 13 : 16} /> : i + 1}</div>
                 {!small && <span style={{ ...styles.jLabel, color: (isDone || isNow) ? KAPPA.ink : KAPPA.sub, fontWeight: isNow ? 700 : 500 }}>{label}</span>}
               </div>
-              {i < JOURNEY.length - 1 && <div style={{ ...styles.jLine, ...(small ? { marginTop: 13 } : {}), background: i < done ? KAPPA.action : "#E2E8F0" }} />}
+              {i < JOURNEY_WAY.length - 1 && <div style={{ ...styles.jLine, ...(small ? { marginTop: 13 } : {}), background: isDone ? KAPPA.action : "#E2E8F0" }} />}
             </React.Fragment>
           );
         })}
       </div>
-      {small && <div style={styles.jNow}>שלב {at} מתוך {JOURNEY_LAST}: <strong>{JOURNEY[at - 1]}</strong></div>}
+      {small && <div style={styles.jNow}>{where}: <strong>{JOURNEY[at - 1]}</strong></div>}
     </div>
   );
 }
