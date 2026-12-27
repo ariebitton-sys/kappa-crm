@@ -800,6 +800,29 @@ const eventTime = (e) => {
   if (d && t) d.setHours(Number(t[1]), Number(t[2]), 0, 0);
   return d;
 };
+// Every move of every lead, oldest first. A move that was undone within a few
+// minutes (dropped on the wrong column, "בטל") never happened as far as dates
+// and numbers go: it and the way back are both left out.
+const UNDO_MS = 3 * 60000;
+function movesByLead(events) {
+  const all = new Map(), out = new Map();
+  events.forEach((e) => {
+    const id = String(e.lead_id || "").trim(), at = eventTime(e);
+    if (!id) return;
+    if (!all.has(id)) all.set(id, []);
+    all.get(id).push({ from: String(e.from_stage || "").trim(), to: String(e.to_stage || "").trim(), at: at ? at.getTime() : 0 });
+  });
+  all.forEach((list, id) => {
+    const kept = [];
+    list.sort((a, b) => a.at - b.at).forEach((e) => {
+      const last = kept[kept.length - 1];
+      if (last && last.from && last.from === e.to && last.to === e.from && e.at - last.at <= UNDO_MS) kept.pop();
+      else kept.push(e);
+    });
+    out.set(id, kept);
+  });
+  return out;
+}
 // How long a lead has sat in its current stage. The date is written on every
 // move; moves made before that was fixed are completed from the history, and a
 // lead that never moved counts from the day it was created.
@@ -809,20 +832,16 @@ const daysInStage = (lead) => {
   if (!d) return null;
   return Math.max(0, dayDiff(startOfToday(), d));
 };
+// Where the history also knows the hour, it is added as stage_at (for this page
+// only, never saved), to put moves of the same day in order.
 function fillStageDates(leads, events) {
-  const last = new Map();
-  events.forEach((e) => {
-    const t = eventTime(e);
-    const id = String(e.lead_id || "");
-    if (!t || !id) return;
-    const cur = last.get(id);
-    if (!cur || t > cur.t) last.set(id, { t, to: String(e.to_stage || "") });
-  });
+  const moves = movesByLead(events);
   return leads.map((l) => {
-    const ev = last.get(String(l.id));
-    if (!ev || ev.to !== l.stage) return l;
-    const have = parseDMY(l.stage_since);
-    return have && dayDiff(have, ev.t) >= -1 ? l : { ...l, stage_since: fmtDMY(ev.t) };
+    const last = (moves.get(String(l.id)) || []).slice(-1)[0];
+    if (!last || !last.at || last.to !== l.stage) return l;
+    const at = new Date(last.at), day = fmtDMY(at), have = parseDMY(l.stage_since);
+    if (have && dayDiff(have, at) >= -1 && fmtDMY(have) !== day) return l;
+    return { ...l, stage_since: day, stage_at: last.at };
   });
 }
 // "מתלבט" is left out: a lead there may wait months by design, and what needs
@@ -1280,7 +1299,7 @@ export default function App() {
   // What the screens show: the leads, with stage dates completed from the
   // history where an old move didn't write them.
   useEffect(() => {
-    if (access === "ok" && leads.some((l) => FUNNEL_STAGES.includes(l.stage))) ensureStats();
+    if (access === "ok" && leads.some((l) => FUNNEL_STAGES.includes(l.stage) || l.stage === "closed")) ensureStats();
   }, [access, leads, ensureStats]);
   const shown = useMemo(() => fillStageDates(leads, statsData.events), [leads, statsData.events]);
   const selected = route.lead ? shown.find((l) => l.id === route.lead) || null : null;
@@ -1437,6 +1456,8 @@ export default function App() {
   //             left out, the move sends the investor nothing
   //   since   — the stage date to write (undo puts the old one back)
   const recentMoves = useRef({});
+  // The page's own copy of the history, until the server's is read again.
+  const noteMove = (lead, from, to) => setStatsData((d) => ({ ...d, events: d.events.concat([{ event_id: `${Date.now()}-${lead.id}`, lead_id: String(lead.id), lead_name: lead.name || "", from_stage: from, to_stage: to, changed_at: todayStr(), changed_by: (session && session.email) || "" }]) }));
   const commitMove = async (id, stage, { fields = {}, journey = null, since = "", message = "", undo = true } = {}) => {
     const before = store.get(id);
     if (!before || !mayEdit()) return false;
@@ -1477,7 +1498,7 @@ export default function App() {
       return false;
     }
     if (from !== stage) {
-      setStatsData((d) => ({ ...d, events: d.events.concat([{ event_id: `${Date.now()}-${id}`, lead_id: String(id), lead_name: before.name || "", from_stage: from, to_stage: stage, changed_at: todayStr(), changed_by: (session && session.email) || "" }]) }));
+      noteMove(before, from, stage);
       const EVENT = { interested: "lead_interested", closed: "lead_closed", lost: "lead_lost" };
       if (EVENT[stage] && !since) notify(EVENT[stage], { lead_id: String(id), lead_name: before.name || "", campaign: before.campaign || "", amount: patch.amount || before.amount || "", reason: fields.lost_reason || "" });
       if (stage === "closed" || from === "closed") {
@@ -1517,6 +1538,7 @@ export default function App() {
     flash(`שולח מייל ל${dash(lead.name)}…`, "busy");
     try {
       await store.save(lead.id, patch, { send: async () => { await askServer(API.journeySend, { id: lead.id, stage: n, by: (session && session.email) || "", ...(again ? { again: true } : {}) }); } });
+      if (closes) noteMove(lead, lead.stage || "", "closed");
       flash(closes ? `נשלח ל${dash(lead.name)} אישור שהכסף התקבל, והליד עבר ל"סגר"` : `המייל של שלב ${n} נשלח ${again ? "שוב " : ""}ל${dash(lead.name)}`);
     } catch (e) {
       const why = (e && e.message) || "";
@@ -3264,30 +3286,8 @@ function Bar({ label, count, max, color, suffix }) {
 // path rather than as steps of it.
 const FUNNEL_PATH = ["new", "contact", "meeting", "interested", "closed"];
 
-// Every stage each lead has ever been moved into, from the Events log. A move
-// that was undone within a few minutes (dropped on the wrong column, "בטל")
-// never happened as far as the numbers go: it and the way back are both left out.
-const UNDO_MS = 3 * 60000;
-function stagesByLead(events) {
-  const byLead = new Map();
-  events.forEach((e) => {
-    const id = String(e.lead_id || "").trim(), at = eventTime(e);
-    if (!id) return;
-    if (!byLead.has(id)) byLead.set(id, []);
-    byLead.get(id).push({ from: String(e.from_stage || "").trim(), to: String(e.to_stage || "").trim(), at: at ? at.getTime() : 0 });
-  });
-  const out = new Map();
-  byLead.forEach((list, id) => {
-    const kept = [];
-    list.sort((a, b) => a.at - b.at).forEach((e) => {
-      const last = kept[kept.length - 1];
-      if (last && last.from && last.from === e.to && last.to === e.from && e.at - last.at <= UNDO_MS) kept.pop();
-      else kept.push(e);
-    });
-    out.set(id, new Set(kept.map((e) => e.to)));
-  });
-  return out;
-}
+// Every stage each lead has ever been moved into, from the Events log.
+const stagesByLead = (events) => new Map(Array.from(movesByLead(events), ([id, moves]) => [id, new Set(moves.map((m) => m.to))]));
 // How far along FUNNEL_PATH a lead got: the furthest of its current stage and
 // every stage in its history. Reaching a step counts as passing all the steps
 // before it, so a lead that went straight from "בתיאום פגישה" to a yes still
@@ -3798,6 +3798,13 @@ const newestFirst = (arr) => [...arr].sort((a, b) => {
   if (!!da !== !!db) return da ? -1 : 1;
   return String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
 });
+// In "סגר" the last one to close comes first. When only the day is known (it was
+// closed on another device a moment ago), the lead counts as the last of that day.
+const closedMoment = (l) => {
+  const day = parseDMY(l.stage_since || l.created_at);
+  return l.stage_at || (day ? addDays(day, 1).getTime() - 1 : 0);
+};
+const lastClosedFirst = (arr) => newestFirst(arr).sort((a, b) => closedMoment(b) - closedMoment(a));
 // The number shrinks to the width of its card instead of breaking into two lines.
 function Kpi({ icon, tint, label, value, onClick }) {
   const isMobile = useIsMobile();
@@ -4090,11 +4097,12 @@ function Pipeline({ leads, allLeads = [], mode, setMode, onOpen, onMove, onSave,
       {mode === "kanban" ? (
         <div ref={board} style={{ ...styles.board, ...(fit ? styles.boardFit : {}) }}>
           {STAGES.map((stage) => {
-            const all = newestFirst(leads.filter((l) => l.stage === stage.id));
+            const all = (stage.id === "closed" ? lastClosedFirst : newestFirst)(leads.filter((l) => l.stage === stage.id));
             const sum = all.reduce((s, l) => s + (Number(l.amount) || 0), 0);
             const isOpen = !!expanded[stage.id];
-            // The newest lead always comes first. An older one with a call in the
-            // coming week (or overdue) keeps its place but is never folded away.
+            // The newest lead always comes first (in "סגר", the last to close). An
+            // older one with a call in the coming week (or overdue) keeps its place
+            // but is never folded away.
             const items = isOpen ? all : all.filter((l, i) => i < CLOSED_SHOWN || callSoon(l));
             const hidden = all.length - items.length;
             const isOver = overStage === stage.id && drag;
