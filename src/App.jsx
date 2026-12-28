@@ -462,6 +462,28 @@ const OTHER = "אחר";
 const NO_CAMPAIGN = "__none";
 const campaignKey = (lead) => String((lead && lead.campaign) || "").trim() || NO_CAMPAIGN;
 const REFERRAL_CAMPAIGN = "הפניה";
+const sameName = (a, b) => normText(a) === normText(b);
+// The one list of campaigns that the campaigns screen and the data screen both
+// show: every campaign on the managed list, also one that brought nobody yet,
+// and after them any name that only a lead or a charge carries (typed by hand,
+// so `row` is null). Most leads first; a tie keeps the managed order.
+function campaignGroups(rows, leads, costs) {
+  const groups = [], byKey = new Map();
+  const groupFor = (name, row) => {
+    const key = normText(name);
+    if (!key) return null;
+    if (!byKey.has(key)) {
+      const g = { key, name: String(name).trim(), row: row || null, leads: [], costs: [] };
+      byKey.set(key, g);
+      groups.push(g);
+    }
+    return byKey.get(key);
+  };
+  rows.forEach((row) => groupFor(row.name, row));
+  leads.forEach((l) => { const g = groupFor(l.campaign); if (g) g.leads.push(l); });
+  costs.forEach((c) => { const g = groupFor(c.campaign); if (g) g.costs.push(c); });
+  return groups.sort((a, b) => b.leads.length - a.leads.length);
+}
 // ---- Referral fees ----
 // Not every referrer is paid. Next to the referrer's name there is a mark
 // (referral_fee: "yes" / "no" / empty = not decided yet), and only "yes" opens a
@@ -1652,10 +1674,22 @@ export default function App() {
   // Renaming a campaign has to reach every lead that carries the old name:
   // leads store the campaign as plain text.
   const renameCampaignOnLeads = async (oldName, newName) => {
-    const affected = leads.filter((l) => String(l.campaign || "").trim() === oldName);
+    const affected = leads.filter((l) => sameName(l.campaign, oldName) && l.campaign !== newName);
     const done = await Promise.all(affected.map((l) => store.save(l.id, { campaign: newName },
       { merge: "fields", load: { fields: { campaign: newName }, tasks: [], notes: [] }, send: sendFields(l.id) }).then(() => true, () => false)));
     const failed = done.filter((ok) => !ok).length;
+    return { moved: affected.length - failed, failed };
+  };
+  // Leads whose campaign was typed by hand move to one from the list. The name
+  // they had stays on the lead as a note.
+  const moveLeadsToCampaign = async (oldName, newName) => {
+    const affected = leads.filter((l) => sameName(l.campaign, oldName));
+    let failed = 0;
+    for (const l of affected) {
+      const note = newNote(`קמפיין קודם: ${String(l.campaign).trim()}`, myName);
+      const ok = await updateLead(l.id, (cur) => ({ campaign: newName, summary: withNote(cur.summary, note) }), { quiet: true });
+      if (!ok) failed += 1;
+    }
     return { moved: affected.length - failed, failed };
   };
 
@@ -1805,7 +1839,7 @@ export default function App() {
           {ready && view === "stats" && <StatsScreen leads={shown} />}
           {ready && view === "notifications" && <NotificationsScreen session={session} flash={flash} />}
           {ready && view === "users" && isAdmin && <UsersAdmin session={session} flash={flash} leads={shown} />}
-          {ready && view === "campaigns" && isAdmin && <CampaignsAdmin leads={shown} session={session} flash={flash} onRenameLeads={renameCampaignOnLeads} />}
+          {ready && view === "campaigns" && isAdmin && <CampaignsAdmin leads={shown} session={session} flash={flash} onRenameLeads={renameCampaignOnLeads} onMoveLeads={moveLeadsToCampaign} />}
         </div>
       </main>
 
@@ -2401,10 +2435,9 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
   };
 
   const bounds = rangeBounds(range, customFrom, customTo);
-  const mine = costs.filter((c) => String(c.campaign || "").trim() === campaign.name);
-  const inPeriod = mine.filter((c) => inRange(parseDMY(c.spend_date), bounds));
-  const periodLeads = leads.filter((l) =>
-    String(l.campaign || "").trim() === campaign.name && inRange(parseDMY(l.created_at), bounds));
+  const mine = costs.filter((c) => sameName(c.campaign, campaign.name));
+  const inPeriod = mine.filter((c) => inPeriodOrAll(c.spend_date, bounds));
+  const periodLeads = leads.filter((l) => sameName(l.campaign, campaign.name) && inPeriodOrAll(l.created_at, bounds));
 
   const totals = sumByCurrency(inPeriod);
   const totalText = hasCost(totals) ? fxMoney(totalIn(totals, fx), fx) : "—";
@@ -2592,7 +2625,7 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
             </table>
           </div>
         )}
-        <p style={styles.costHint}>
+        <p style={styles.cardFoot}>
           עריכת חיוב מעדכנת את אותה שורה בגיליון ולא יוצרת שורה חדשה. מחיקה מסירה את השורה
           לצמיתות, ולכן הכפתור מבקש אישור בלחיצה שנייה.
         </p>
@@ -2601,8 +2634,7 @@ function CampaignDetail({ campaign, leads, costs, costState, onBack, onSaveCost,
   );
 }
 
-const sameName = (a, b) => normText(a) === normText(b);
-function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
+function CampaignsAdmin({ leads, session, flash, onRenameLeads, onMoveLeads }) {
   const { rows, reload, save, state } = useCampaigns();
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState("");
@@ -2611,14 +2643,10 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
   useEffect(() => { ensureStats(); }, [ensureStats]);
   const [openId, setOpenId] = useState(null); // campaign being drilled into
 
-  // Lead counts decide whether a campaign can be removed outright: deleting one
-  // that leads still reference would leave those leads pointing at a campaign
-  // that no longer exists, so those get deactivated instead.
-  const usage = {};
-  leads.forEach((l) => {
-    const c = String(l.campaign || "").trim();
-    if (c) usage[c] = (usage[c] || 0) + 1;
-  });
+  const [moving, setMoving] = useState(null); // name typed by hand, whose leads are being moved
+  const isMobile = useIsMobile();
+  const groups = useMemo(() => campaignGroups(rows, leads, costs), [rows, leads, costs]);
+  const noCampaign = leads.filter((l) => campaignKey(l) === NO_CAMPAIGN).length;
 
   const addCampaign = async () => {
     const name = newName.trim();
@@ -2629,6 +2657,30 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
     setBusy("");
     if (ok) { setNewName(""); flash("הקמפיין נוסף"); }
     else flash("הוספת הקמפיין נכשלה", "err");
+  };
+
+  // A name typed by hand on a lead joins the managed list as it is.
+  const adoptCampaign = async (g) => {
+    setBusy(g.key);
+    const ok = await save({ name: g.name, active: true });
+    setBusy("");
+    flash(ok ? `"${g.name}" נוסף לרשימה` : "ההוספה לרשימה נכשלה", ok ? "ok" : "err");
+  };
+  // Or its leads, and any charge written under it, move to a campaign that is
+  // already there. Returns whether everything moved.
+  const moveToCampaign = async (g, target) => {
+    setBusy(g.key);
+    const res = await onMoveLeads(g.name, target);
+    let costsLeft = 0;
+    for (const c of g.costs) {
+      const ok = await saveCostEntry({ cost_id: c.cost_id, campaign: target, spend_date: c.spend_date, amount: c.amount, currency: c.currency, note: c.note, created_at: c.created_at, silent: true });
+      if (!ok) costsLeft += 1;
+    }
+    setBusy("");
+    const all = !res.failed && !costsLeft;
+    flash(!all ? "חלק מהפרטים לא עברו. כדאי לנסות שוב"
+      : res.moved ? `${countOf(res.moved, "ליד אחד עבר", "לידים עברו")} ל"${target}"` : `החיובים עברו ל"${target}"`, all ? "ok" : "err");
+    return all;
   };
 
   const toggleActive = async (row) => {
@@ -2645,11 +2697,10 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
     return d && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
   }).length;
   const activeCount = rows.filter((r) => r.active).length;
-  const topName = Object.keys(usage).sort((a, b) => usage[b] - usage[a])[0];
-  const topCampaign = topName || "—";
+  const topCampaign = groups.length && groups[0].leads.length ? groups[0].name : "—";
   // Averaged over every lead that carries a campaign, since a lead with no
   // campaign was never paid for through one. Currencies stay separate.
-  const attributedLeads = leads.filter((l) => String(l.campaign || "").trim() !== "").length;
+  const attributedLeads = leads.length - noCampaign;
   const costTotals = sumByCurrency(costs);
   const avgCostPerLead = (!hasCost(costTotals) || !attributedLeads)
     ? "—"
@@ -2689,7 +2740,7 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
     // The campaign row is renamed; now move the leads and the cost ledger over
     // so nothing keeps pointing at a name that no longer exists.
     const res = onRenameLeads ? await onRenameLeads(row.name, name) : { moved: 0, failed: 0 };
-    const mine = costs.filter((c) => String(c.campaign || "").trim() === row.name);
+    const mine = costs.filter((c) => sameName(c.campaign, row.name));
     for (const c of mine) {
       await saveCostEntry({ cost_id: c.cost_id, campaign: name, spend_date: c.spend_date, amount: c.amount, currency: c.currency, note: c.note, created_at: c.created_at, silent: true });
     }
@@ -2699,20 +2750,6 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
       : `השם עודכן${res.moved ? `, גם אצל ${countOf(res.moved, "ליד אחד", "לידים")}` : ""}`,
       res.failed ? "err" : "ok");
   };
-
-  // Cost totals per campaign, so the list itself shows where money went and the
-  // "add cost" action has a visible consequence.
-  const costByCampaign = useMemo(() => {
-    const out = {};
-    costs.forEach((c) => {
-      const key = String(c.campaign || "").trim();
-      if (!key) return;
-      const cur = String(c.currency || "ILS").toUpperCase() === "USD" ? "USD" : "ILS";
-      out[key] = out[key] || {};
-      out[key][cur] = (out[key][cur] || 0) + (Number(c.amount) || 0);
-    });
-    return out;
-  }, [costs]);
 
   const openCampaign = rows.find((r) => r.campaign_id === openId) || null;
   if (openCampaign) {
@@ -2733,8 +2770,66 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
     );
   }
 
+  const costText = (g) => { const t = sumByCurrency(g.costs); return hasCost(t) ? fxMoney(totalIn(t, fx), fx) : ""; };
+  const nameOf = (g) => (g.row ? (
+    <button className="row-btn" style={styles.campName}
+      title="פתח את הקמפיין — עלויות, ביצועים והיסטוריית חיובים"
+      onClick={() => setOpenId(g.row.campaign_id)}>
+      {g.name}
+    </button>
+  ) : g.name);
+  const statusOf = (g) => {
+    if (!g.row) return <UnlistedTag />;
+    const on = g.row.active;
+    return (
+      <span style={{ ...styles.statusPill, background: on ? "#ECFDF5" : "#FEF2F2", color: on ? "#047857" : "#B91C1C" }}>
+        <span style={{ ...styles.statusDot, background: on ? "#10B981" : "#EF4444" }} />
+        {on ? "פעיל" : "לא פעיל"}
+      </span>
+    );
+  };
+  const actionsOf = (g) => {
+    const r = g.row;
+    if (!r) {
+      const off = { opacity: busy === g.key ? 0.5 : 1 };
+      return (
+        <>
+          <button style={{ ...styles.campCostBtn, ...off }} disabled={busy === g.key} onClick={() => adoptCampaign(g)}>
+            <Plus size={14} /> הוסף לרשימה
+          </button>
+          <button style={{ ...styles.campToggleBtn, ...off, background: "#F1F5F9", color: KAPPA.sub }} disabled={busy === g.key || !rows.length} onClick={() => setMoving(g.key)}>
+            <ArrowLeft size={14} /> העבר לקמפיין קיים
+          </button>
+        </>
+      );
+    }
+    return (
+      <>
+        <button style={styles.campCostBtn}
+          onClick={() => setOpenId(r.campaign_id)}
+          title="הוסף או ערוך עלות לקמפיין הזה">
+          <Wallet size={14} /> הוסף עלות
+        </button>
+        <button
+          style={{ ...styles.campToggleBtn, opacity: busy === r.campaign_id ? 0.5 : 1,
+            background: r.active ? "#F1F5F9" : KAPPA.tealSoft,
+            color: r.active ? KAPPA.sub : KAPPA.tealDark,
+            borderColor: r.active ? "#E2E8F0" : `${KAPPA.teal}55` }}
+          disabled={busy === r.campaign_id}
+          onClick={() => toggleActive(r)}>
+          <Power size={14} /> {busy === r.campaign_id ? "…" : (r.active ? "השבת" : "הפעל")}
+        </button>
+      </>
+    );
+  };
+  const movingGroup = groups.find((g) => g.key === moving && !g.row) || null;
+
   return (
     <div>
+      {movingGroup && (
+        <MoveCampaignDialog group={movingGroup} rows={rows} busy={busy === movingGroup.key} onClose={() => setMoving(null)}
+          onMove={async (target) => { if (await moveToCampaign(movingGroup, target)) setMoving(null); }} />
+      )}
       <h1 style={styles.pageTitle}>ניהול קמפיינים</h1>
       <p style={styles.pageSub}>הקמפיינים הפעילים כאן הם אלה שיוצעו בטופס ליד חדש</p>
 
@@ -2780,12 +2875,28 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
             <button style={styles.retryBtn} onClick={reload}>נסה שוב</button>
           </div>
         )}
-        {state === "ready" && rows.length > 0 && (
+        {state === "ready" && groups.length > 0 && isMobile && (
+          <div>
+            {groups.map((g) => (
+              <div key={g.key} style={styles.campItem}>
+                <div style={styles.campItemTop}>
+                  <div style={{ ...styles.campItemName, minWidth: 0 }}>{nameOf(g)}</div>
+                  {statusOf(g)}
+                </div>
+                <div style={styles.campMeta}>
+                  {g.leads.length ? countOf(g.leads.length, "ליד אחד", "לידים") : "אין לידים"}{costText(g) && ` · עלות ${costText(g)}`}
+                </div>
+                <div style={styles.campItemActs}>{actionsOf(g)}</div>
+              </div>
+            ))}
+          </div>
+        )}
+        {state === "ready" && groups.length > 0 && !isMobile && (
           <div style={{ overflowX: "auto" }}>
             <table style={styles.statTable}>
               <thead>
                 <tr>
-                  <th style={styles.th}>שם הקמפיין</th>
+                  <th style={{ ...styles.th, ...styles.cellFirst }}>שם הקמפיין</th>
                   <th style={styles.thCenter}>סטטוס</th>
                   <th style={styles.thCenter}>כמות לידים</th>
                   {hasCost(costTotals) && <th style={styles.thCenter}>עלות מתועדת</th>}
@@ -2793,59 +2904,25 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r) => (
-                  <tr key={r.campaign_id}>
-                    <td style={styles.tdName}>
-                      <button className="row-btn" style={styles.campName}
-                        title="פתח את הקמפיין — עלויות, ביצועים והיסטוריית חיובים"
-                        onClick={() => setOpenId(r.campaign_id)}>
-                        {r.name}
-                      </button>
-                    </td>
-                    <td style={styles.tdCenter}>
-                      <span style={{
-                        ...styles.statusPill,
-                        background: r.active ? "#ECFDF5" : "#FEF2F2",
-                        color: r.active ? "#047857" : "#B91C1C",
-                      }}>
-                        <span style={{ ...styles.statusDot, background: r.active ? "#10B981" : "#EF4444" }} />
-                        {r.active ? "פעיל" : "לא פעיל"}
-                      </span>
-                    </td>
-                    <td style={styles.tdCenter}>{usage[r.name] || 0}</td>
-                    {hasCost(costTotals) && (
-                      <td style={styles.tdCenter} title={fxBreakdown(costByCampaign[r.name] || {})}>
-                        {hasCost(costByCampaign[r.name] || {}) ? fxMoney(totalIn(costByCampaign[r.name], fx), fx) : "—"}
-                      </td>
-                    )}
-                    <td style={styles.tdCenter}>
-                      <div style={styles.campActions}>
-                      <button style={styles.campCostBtn}
-                        onClick={() => setOpenId(r.campaign_id)}
-                        title="הוסף או ערוך עלות לקמפיין הזה">
-                        <Wallet size={14} /> הוסף עלות
-                      </button>
-                      <button
-                        style={{ ...styles.campToggleBtn, opacity: busy === r.campaign_id ? 0.5 : 1,
-                          background: r.active ? "#F1F5F9" : KAPPA.tealSoft,
-                          color: r.active ? KAPPA.sub : KAPPA.tealDark,
-                          borderColor: r.active ? "#E2E8F0" : `${KAPPA.teal}55` }}
-                        disabled={busy === r.campaign_id}
-                        onClick={() => toggleActive(r)}>
-                        <Power size={14} /> {busy === r.campaign_id ? "…" : (r.active ? "השבת" : "הפעל")}
-                      </button>
-                      </div>
-                    </td>
+                {groups.map((g) => (
+                  <tr key={g.key}>
+                    <td style={{ ...styles.tdName, ...styles.cellFirst }}>{nameOf(g)}</td>
+                    <td style={styles.tdCenter}>{statusOf(g)}</td>
+                    <td style={styles.tdCenter}>{g.leads.length}</td>
+                    {hasCost(costTotals) && <td style={styles.tdCenter} title={fxBreakdown(sumByCurrency(g.costs))}>{costText(g) || "—"}</td>}
+                    <td style={styles.tdCenter}><div style={styles.campActions}>{actionsOf(g)}</div></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-        {state === "ready" && rows.length === 0 && (
-          <div style={{ padding: "16px 4px", color: KAPPA.sub, fontSize: 14 }}>עדיין אין קמפיינים. הוסף אחד למעלה.</div>
+        {state === "ready" && groups.length === 0 && (
+          <div style={{ padding: "16px 26px", color: KAPPA.sub, fontSize: 14 }}>עדיין אין קמפיינים. הוסף אחד למעלה.</div>
         )}
-        <p style={styles.costHint}>
+        <p style={styles.cardFoot}>
+          {noCampaign > 0 && <>{countOf(noCampaign, "ליד אחד רשום", "לידים רשומים")} בלי קמפיין, ולכן לא {noCampaign === 1 ? "נספר" : "נספרים"} ברשימה.{" "}</>}
+          {state === "ready" && groups.some((g) => !g.row) && <>"לא ברשימה" הוא שם שהוקלד ידנית בליד. אפשר להוסיף אותו לרשימה או להעביר את הלידים שלו לקמפיין קיים.{" "}</>}
           "הוסף עלות" פותח את כרטיס הקמפיין, עם טופס החיוב והיסטוריית החיובים. אחרי החיוב הראשון
           יופיעו כאן גם עלות לקמפיין ועלות לליד. השבתה מסתירה קמפיין מטופס ליד חדש, אבל משאירה
           אותו על לידים קיימים ובנתונים.
@@ -2867,12 +2944,39 @@ function CampaignsAdmin({ leads, session, flash, onRenameLeads }) {
             </select>
           </Field>
         </div>
-        <p style={styles.costHint}>
+        <p style={styles.cardFoot}>
           חיובים נשמרים במטבע שבו הוזנו. השער כאן משמש רק לתצוגה: כל הסכומים המצרפיים
           מוצגים במטבע אחד כדי שאפשר יהיה להשוות ביניהם, והפירוט המקורי מופיע בהצבעה עם העכבר.
         </p>
       </div>}
     </div>
+  );
+}
+
+// A campaign name that is on leads but not on the managed list.
+const UnlistedTag = () => (
+  <span style={styles.unlistedTag} title="השם הוקלד ידנית בליד, ואינו ברשימת הקמפיינים">לא ברשימה</span>
+);
+function MoveCampaignDialog({ group, rows, busy, onClose, onMove }) {
+  const [target, setTarget] = useState("");
+  const names = group.leads.map((l) => l.name).filter(Boolean);
+  const who = names.length > 4 ? `${names.slice(0, 4).join(", ")} ועוד ${names.length - 4}` : names.join(", ");
+  return (
+    <Dialog title="העברה לקמפיין קיים" sub={<>השם שהוקלד: <bdi>{group.name}</bdi></>} onClose={onClose} busy={busy}>
+      {group.leads.length > 0 && (
+        <p style={styles.dialogText}>
+          {countOf(group.leads.length, "ליד אחד יעבור", "לידים יעברו")} לקמפיין שתבחר: <bdi>{who}</bdi>. השם הקודם יישמר כהערה בכרטיס.
+        </p>
+      )}
+      <label style={{ ...styles.dialogLabel, marginTop: 0 }} htmlFor="move-campaign">לאיזה קמפיין?</label>
+      <select id="move-campaign" style={styles.input} value={target} disabled={busy} onChange={(e) => setTarget(e.target.value)}>
+        <option value="">בחר קמפיין</option>
+        {rows.map((r) => <option key={r.campaign_id} value={r.name}>{r.name}{r.active ? "" : " (לא פעיל)"}</option>)}
+      </select>
+      <div style={styles.dialogBtns}>
+        <MainBtn disabled={busy || !target} onClick={() => onMove(target)}>{busy ? "מעביר…" : "להעביר"}</MainBtn>
+      </div>
+    </Dialog>
   );
 }
 
@@ -3221,6 +3325,8 @@ const inRange = (d, b) => {
   if (b.to) { const end = new Date(b.to); end.setHours(23, 59, 59, 999); if (d > end) return false; }
   return true;
 };
+// "הכול" really is everything: something with no readable date counts there too.
+const inPeriodOrAll = (date, b) => (!b.from && !b.to) || inRange(parseDMY(date), b);
 const money = (n, cur) => (cur === "USD" ? "$" : "₪") + Math.round(Number(n) || 0).toLocaleString("en-US");
 
 // Cost totals are kept per currency rather than summed blindly — mixing
@@ -3453,23 +3559,23 @@ function CampaignsTab({ leads, costs, bounds, events }) {
   const { fx } = useStats();
   const history = useMemo(() => stagesByLead(events || []), [events]);
 
-  const periodLeads = leads.filter((l) => inRange(parseDMY(l.created_at), bounds));
-  const periodCosts = costs.filter((c) => inRange(parseDMY(c.spend_date), bounds));
+  const { rows: listed, state: listState } = useCampaigns();
 
-  const names = Array.from(new Set(
-    periodLeads.map((l) => String(l.campaign || "").trim()).filter(Boolean)
-      .concat(periodCosts.map((c) => String(c.campaign || "").trim()).filter(Boolean))
-  ));
+  const inPeriodLead = (l) => inPeriodOrAll(l.created_at, bounds);
+  const inPeriodCost = (c) => inPeriodOrAll(c.spend_date, bounds);
+  const periodLeads = leads.filter(inPeriodLead);
+  const periodCosts = costs.filter(inPeriodCost);
+  const noCampaign = periodLeads.filter((l) => campaignKey(l) === NO_CAMPAIGN).length;
 
-  const rows = names.map((name) => {
-    const ls = periodLeads.filter((l) => String(l.campaign || "").trim() === name);
-    const cs = periodCosts.filter((c) => String(c.campaign || "").trim() === name);
-    const totals = sumByCurrency(cs);
+  // The same campaigns as in the campaigns screen, with the period's numbers.
+  const rows = campaignGroups(listed, leads, costs).map((g) => {
+    const ls = g.leads.filter(inPeriodLead);
+    const totals = sumByCurrency(g.costs.filter(inPeriodCost));
     const closed = ls.filter((l) => l.stage === "closed").length;
     // Said yes at some point, even if it later closed or dropped out.
     const interested = ls.filter((l) => reachIndex(l, history) >= FUNNEL_PATH.indexOf("interested")).length;
     const unreachable = ls.filter((l) => l.stage === "lost" && String(l.lost_reason || "").trim() === UNREACHABLE_REASON).length;
-    return { name, leads: ls.length, closed, interested, unreachable, totals };
+    return { key: g.key, name: g.name, unlisted: listState === "ready" && !g.row, leads: ls.length, closed, interested, unreachable, totals };
   }).sort((a, b) => b.leads - a.leads);
 
   const maxLeads = Math.max(1, ...rows.map((r) => r.leads));
@@ -3497,14 +3603,14 @@ function CampaignsTab({ leads, costs, bounds, events }) {
           <span style={styles.cardHint}>{anyCost ? "עלויות נרשמות במסך הקמפיינים, בתוך כרטיס הקמפיין" : "עלות לליד ולסגירה יופיעו כאן אחרי שתירשם עלות במסך הקמפיינים"}</span>
         </div>
 
-        {rows.length === 0 ? (
-          <div style={{ padding: "18px 4px", color: KAPPA.sub, fontSize: 14 }}>אין לידים או עלויות בטווח שנבחר.</div>
+        {!periodLeads.length && !periodCosts.length ? (
+          <div style={{ padding: "4px 26px 22px", color: KAPPA.sub, fontSize: 14 }}>אין לידים או עלויות בטווח שנבחר.</div>
         ) : (
           <div style={{ overflowX: "auto" }}>
             <table style={styles.statTable}>
               <thead>
                 <tr>
-                  <th style={styles.th}>קמפיין</th>
+                  <th style={{ ...styles.th, ...styles.cellFirst }}>קמפיין</th>
                   <th style={styles.th}>לידים</th>
                   <th style={styles.th}>אמרו כן</th>
                   <th style={styles.th}>סגרו</th>
@@ -3514,8 +3620,8 @@ function CampaignsTab({ leads, costs, bounds, events }) {
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.name}>
-                    <td style={styles.tdName}>{r.name}</td>
+                  <tr key={r.key}>
+                    <td style={{ ...styles.tdName, ...styles.cellFirst }}><span style={styles.nameWithTag}>{r.name}{r.unlisted && <UnlistedTag />}</span></td>
                     <td style={styles.td}>{r.leads}</td>
                     <td style={styles.td}>{r.interested}</td>
                     <td style={styles.td}>{r.closed}</td>
@@ -3533,14 +3639,15 @@ function CampaignsTab({ leads, costs, bounds, events }) {
             </table>
           </div>
         )}
+        {noCampaign > 0 && <p style={styles.cardFoot}>{countOf(noCampaign, "ליד אחד רשום", "לידים רשומים")} בלי קמפיין, ולכן לא {noCampaign === 1 ? "נספר" : "נספרים"} בטבלה.</p>}
       </div>
 
-      {rows.length > 0 && (
-        <div style={styles.card}>
+      {rows.some((r) => r.leads > 0) && (
+        <div style={{ ...styles.card, marginTop: 24 }}>
           <div style={styles.cardHead}><h3 style={styles.cardTitle}>לידים לפי קמפיין</h3></div>
-          <div style={{ padding: "8px 4px" }}>
-            {rows.map((r, i) => (
-              <Bar key={r.name} label={r.name} count={r.leads} max={maxLeads} color={CAMPAIGN_COLORS[i % CAMPAIGN_COLORS.length]} />
+          <div style={{ padding: "0 4px 16px" }}>
+            {rows.filter((r) => r.leads > 0).map((r, i) => (
+              <Bar key={r.key} label={r.name} count={r.leads} max={maxLeads} color={CAMPAIGN_COLORS[i % CAMPAIGN_COLORS.length]} />
             ))}
           </div>
         </div>
@@ -6448,6 +6555,14 @@ const styles = {
   fxRow: { display: "flex", gap: 16, flexWrap: "wrap", padding: "0 26px", alignItems: "flex-end" },
   cardHint: { fontSize: 14, color: KAPPA.sub, fontWeight: 500 },
   costHint: { fontSize: 14, color: KAPPA.sub, lineHeight: 1.8, margin: "14px 0 0" },
+  cardFoot: { fontSize: 14, color: KAPPA.sub, lineHeight: 1.8, margin: 0, padding: "16px 26px 22px" },
+  cellFirst: { paddingRight: 26 },
+  nameWithTag: { display: "inline-flex", alignItems: "center", gap: 10, flexWrap: "wrap" },
+  unlistedTag: { display: "inline-flex", alignItems: "center", padding: "5px 12px", borderRadius: 20, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap", background: "#FEF4E2", color: "#B45309" },
+  campItem: { padding: "18px 20px", borderBottom: "1px solid #EEF2F6" },
+  campItemTop: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  campItemName: { fontSize: 15.5, fontWeight: 700, color: KAPPA.ink },
+  campItemActs: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 },
   addCampaignRow: { display: "flex", gap: 10, alignItems: "center", margin: "4px 26px 18px", maxWidth: 520 },
   addCampaignInput: { flex: 1, minWidth: 0, width: "auto", padding: "12px 15px", borderRadius: 10, border: "1.5px solid #E2E8F0", fontSize: 15, fontFamily: FONT, color: KAPPA.ink, background: "#fff", transition: "all .15s" },
   addCampaignBtn: { flexShrink: 0, width: "auto", padding: "12px 26px", borderRadius: 10, background: KAPPA.action, color: "#fff", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap" },
