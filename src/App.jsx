@@ -5705,14 +5705,15 @@ function MeetingTimes({ lead, canEdit, onSave, session }) {
 
 // Campaign, changeable in place from the lead card. Listed campaigns come from a
 // select dressed as text; "אחר…" swaps in a text box whose content becomes the
-// stored campaign.
+// stored campaign. Paused campaigns are offered too, in a group of their own: a
+// pause only takes a campaign off the new-lead form, and a lead that is already
+// here may well have come from one that has since ended.
 function LeadCampaignDetail({ lead, canEdit, onSave }) {
   const { active, all } = useCampaigns();
   const value = String(lead.campaign || "").trim();
   const [typingOther, setTypingOther] = useState(false);
-  const known = active.slice();
-  if (value && all.includes(value) && !known.includes(value)) known.push(value);
-  const isCustom = !!value && !known.includes(value);
+  const paused = all.filter((c) => !active.includes(c));
+  const isCustom = !!value && !all.includes(value);
   if (!canEdit) return <Detail label="קמפיין" value={value || "—"} />;
   return (
     <div style={styles.detail}>
@@ -5735,7 +5736,12 @@ function LeadCampaignDetail({ lead, canEdit, onSave }) {
                 onSave(lead.id, { campaign: v });
               }}>
               {!value && <option value="">בחר קמפיין</option>}
-              {known.map((c) => <option key={c} value={c}>{c}</option>)}
+              {active.map((c) => <option key={c} value={c}>{c}</option>)}
+              {paused.length > 0 && (
+                <optgroup label="לא פעילים">
+                  {paused.map((c) => <option key={c} value={c}>{c}</option>)}
+                </optgroup>
+              )}
               {isCustom && <option value="__custom">{value}</option>}
               <option value="__other">אחר…</option>
             </select>
