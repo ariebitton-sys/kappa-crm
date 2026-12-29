@@ -4,7 +4,7 @@ import {
   TrendingUp, Clock, CheckCircle2, ChevronLeft,
   ArrowLeft, Target, Wallet, CalendarClock,
   RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
-  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Send, Lock,
+  Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Lock,
   MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus
 } from "lucide-react";
 
@@ -754,7 +754,11 @@ function parseNotes(summary) {
   return out.map((n) => ({ ...n, raw: n.raw.trim(), text: n.text.trim() })).filter((n) => n.text);
 }
 const noteEntries = (summary) => parseNotes(summary).reverse(); // newest first
-const lastNote = (summary) => { const n = noteEntries(summary)[0]; return n ? n.text.replace(/\s*\n\s*/g, " ") : ""; };
+// The line the WhatsApp button leaves in the notes. The page can only know that
+// the chat was opened, not that the message was sent, and the line says so.
+const WA_NOTE = "נפתחה הודעת WhatsApp עם החומר השיווקי";
+// What was last said about the lead, so the line above doesn't count.
+const lastNote = (summary) => { const n = noteEntries(summary).find((x) => x.text !== WA_NOTE); return n ? n.text.replace(/\s*\n\s*/g, " ") : ""; };
 const noteRaw = (n) => (n.date ? `[${n.date}${n.by ? ` · ${n.by}` : ""}] ${n.text}` : n.text);
 // A line inside a note that looks like a stamp would split it in two on the way
 // back, so it gets a leading space.
@@ -4453,7 +4457,7 @@ function LeadCard({ lead, stage, onClick, onDragStart, dragging, canDrag, canEdi
         {!compact && <div style={{ ...styles.avatarSm, background: stage.soft, color: stage.text }}>{initials(lead.name)}</div>}
         <span style={{ ...styles.leadName, ...(compact ? styles.leadNameFit : {}) }}>{lead.name}</span>
       </div>
-      {!compact && lead.summary && <p style={styles.leadSummary}>{lastNote(lead.summary)}</p>}
+      {!compact && lastNote(lead.summary) && <p style={styles.leadSummary}>{lastNote(lead.summary)}</p>}
       <div style={{ ...styles.leadTags, ...(compact ? styles.leadTagsFit : {}) }}>
         {Number(lead.amount) > 0 && <span style={styles.leadTag} dir="ltr">${Math.round(Number(lead.amount) / 1000)}K</span>}
         {!compact && lead.track && <span style={styles.leadTag}>{lead.track}</span>}
@@ -5452,7 +5456,10 @@ function LeadDrawer({ lead, onClose, guard, onMove, onSave, onChangeTasks, onReq
             : `https://mail.google.com/mail/u/${encodeURIComponent(session.email)}/?view=cm&fs=1&to=${encodeURIComponent(lead.email)}`}
           external={!isMobile} onCommit={(v) => save({ email: v })} />
       </div>
-      <MarketingEmailButton lead={lead} canEdit={canEdit} onSave={onSave} myName={myName} />
+      <div style={styles.marketingRow}>
+        <MarketingEmailButton lead={lead} canEdit={canEdit} onSave={onSave} myName={myName} />
+        <MarketingWhatsAppButton lead={lead} canEdit={canEdit} onSave={onSave} myName={myName} myEmail={session.email} />
+      </div>
       <div style={{ marginTop: 18 }}>
         <div style={styles.detailLabel}>שלב{daysInStage(lead) != null && isInPlay(lead) ? ` · ${daysInStage(lead) === 0 ? "מהיום" : daysText(daysInStage(lead))}` : ""}</div>
         {!canEdit ? <StageChip stage={st} /> : isMobile ? (
@@ -6011,12 +6018,14 @@ function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
   );
 }
 
-// "שליחת חומר שיווקי" — emails the lead the Kappa deck plus links to the site
+// "חומר שיווקי במייל" — emails the lead the Kappa deck plus links to the site
 // and Captain Kappa, from ofer@kappainv.com (n8n: Kappa CRM - Marketing Email).
 // The workflow looks the address up in the Leads sheet by id and records
 // marketing_sent_at / marketing_sent_by on the row; we mirror that locally.
 // Two wordings: one thanks for a call that took place, the other introduces.
 const MARKETING_FROM = "ofer@kappainv.com";
+// "12/12/2026 10:30" as "12/12/26": both buttons sit on one line.
+const shortDay = (s) => String(s || "").split(" ")[0].replace(/\d{2}(\d{2})$/, "$1");
 const hasTalked = (lead) => !!parseDMY(lead.last_contact) || ["meeting", "future", "interested", "closed"].includes(lead.stage)
   || (!!parseDMY(lead.meeting_date) && parseDMY(lead.meeting_date) <= startOfToday());
 function MarketingEmailButton({ lead, canEdit, onSave, myName }) {
@@ -6026,7 +6035,7 @@ function MarketingEmailButton({ lead, canEdit, onSave, myName }) {
   const [talked, setTalked] = useState(true);
   const email = String(lead.email || "").trim(), hasEmail = EMAIL_OK.test(email);
   const sentAt = String(lead.marketing_sent_at || "").trim();
-  if (!canEdit) return sentAt ? <div style={styles.dialogNote}>חומר שיווקי נשלח ב-{sentAt.split(" ")[0]}</div> : null;
+  if (!canEdit) return sentAt ? <div style={{ ...styles.dialogNote, ...styles.marketingCell }}>חומר שיווקי נשלח במייל ב-{sentAt.split(" ")[0]}</div> : null;
 
   const send = async () => {
     if (sending) return;
@@ -6044,11 +6053,11 @@ function MarketingEmailButton({ lead, canEdit, onSave, myName }) {
     }
   };
   return (
-    <div style={{ marginTop: 10 }}>
+    <div style={styles.marketingCell}>
       <button type="button" style={{ ...styles.marketingBtn, ...(sentAt ? styles.marketingBtnSent : {}), opacity: hasEmail ? 1 : 0.6, cursor: hasEmail ? "pointer" : "not-allowed" }}
         disabled={!hasEmail} title={hasEmail ? `המצגת וקישורים לאתר ולקפטן קאפה, מ-${MARKETING_FROM}` : "צריך להוסיף לליד כתובת מייל"}
         onClick={() => { setError(""); setTalked(hasTalked(lead)); setConfirming(true); }}>
-        {sentAt ? <><CheckCircle2 size={16} /> חומר שיווקי נשלח ב-{sentAt.split(" ")[0]}</> : <><Send size={16} /> {hasEmail ? "שליחת חומר שיווקי" : "חומר שיווקי: חסרה כתובת מייל"}</>}
+        {sentAt ? <><CheckCircle2 size={16} style={{ flexShrink: 0 }} /><span>נשלח במייל <bdi>{shortDay(sentAt)}</bdi></span></> : <><Mail size={16} style={{ flexShrink: 0 }} /> {hasEmail ? "חומר שיווקי במייל" : "במייל: חסרה כתובת"}</>}
       </button>
       {confirming && (
         <Dialog title={`חומר שיווקי ל${dash(lead.name)}`} sub={<>מעופר אל <bdi dir="ltr">{email}</bdi></>} busy={sending} onClose={() => setConfirming(false)}>
@@ -6065,6 +6074,87 @@ function MarketingEmailButton({ lead, canEdit, onSave, myName }) {
           <div style={styles.dialogBtns}>
             <MainBtn disabled={sending} onClick={send}>{sending ? "שולח…" : sentAt ? "שלח שוב" : "שלח"}</MainBtn>
             <SideBtn disabled={sending} onClick={() => setConfirming(false)}>ביטול</SideBtn>
+          </div>
+        </Dialog>
+      )}
+    </div>
+  );
+}
+
+// "חומר שיווקי ב-WhatsApp" — opens the lead's WhatsApp chat with the message
+// already written. It goes out from the WhatsApp of whoever is signed in, and
+// only once they press send there, so the message is signed with their name.
+// A link can't carry a file, so the deck goes as a link. It is the same Drive
+// file the email attaches: a new version uploaded there keeps this address.
+const DECK_LINK = "https://drive.google.com/file/d/1NI2MZT5NkCWGwPknSOf8wh_FmDtCUKez/view";
+const SITE_LINK = "https://www.kapparealestate.co.il/";
+const CAPTAIN_LINK = "https://captain.kapparealestate.co.il/";
+// How people sign to investors. Someone who isn't here signs with their first
+// name if it is written in Hebrew, and otherwise as Kappa.
+const SIGN_AS = { "ofer@kappainv.com": "עופר", "arie@kappainv.com": "אריה" };
+const signName = (email, name) => {
+  const first = String(name || "").trim().split(/\s+/)[0];
+  return SIGN_AS[String(email || "").trim().toLowerCase()] || (/^[א-ת]/.test(first) ? first : "");
+};
+function marketingText({ lead, talked, from }) {
+  const first = String(lead.name || "").trim().split(/\s+/)[0];
+  return [
+    first ? `הי ${first},` : "הי,",
+    ...(talked
+      ? ["תודה על השיחה, היה נעים להכיר.", "כפי שסיכמנו, הנה החומרים על קבוצת קאפה:"]
+      : [from ? `אני ${from} מקבוצת קאפה.` : "כאן קבוצת קאפה.", "לפני שנדבר, הנה כמה חומרים להיכרות איתנו:"]),
+    "",
+    "*מצגת קבוצת קאפה*",
+    DECK_LINK,
+    "",
+    "*אתר קאפה*",
+    SITE_LINK,
+    "",
+    "*קפטן קאפה*, העוזר הדיגיטלי שלנו לכל שאלה על ההשקעה",
+    CAPTAIN_LINK,
+    "",
+    talked ? "אשמח לענות על כל שאלה, כאן או בשיחה." : "אשמח לענות על כל שאלה ולתאם שיחה.",
+    from || "קבוצת קאפה",
+  ].join("\n");
+}
+function MarketingWhatsAppButton({ lead, canEdit, onSave, myName, myEmail }) {
+  const [asking, setAsking] = useState(false);
+  const [talked, setTalked] = useState(true);
+  const chat = waLink(lead.phone);
+  const opened = (noteEntries(lead.summary).find((n) => n.text === WA_NOTE) || {}).date || "";
+  if (!canEdit) return opened ? <div style={{ ...styles.dialogNote, ...styles.marketingCell }}>{WA_NOTE} ב-{opened}</div> : null;
+  if (!chat) return null;
+  const text = marketingText({ lead, talked, from: signName(myEmail, myName) });
+  const onOpen = () => {
+    // One line a day is enough, however many times the chat was opened.
+    if (opened !== todayStr()) {
+      onSave(lead.id, (l) => ({ summary: withNote(l.summary, newNote(WA_NOTE, myName)) }), { message: "ההודעה מוכנה ב-WhatsApp. נשאר ללחוץ שם על שליחה" });
+    }
+    setTimeout(() => setAsking(false), 300); // after the browser has followed the link
+  };
+  return (
+    <div style={styles.marketingCell}>
+      <button type="button" style={{ ...styles.marketingBtn, ...(opened ? styles.marketingBtnSent : {}), cursor: "pointer" }}
+        title="הודעה מוכנה עם קישורים למצגת, לאתר ולקפטן קאפה, מה-WhatsApp שלך"
+        onClick={() => { setTalked(hasTalked(lead)); setAsking(true); }}>
+        <MessageCircle size={16} style={{ flexShrink: 0 }} />{opened ? <span>נפתח ב-WhatsApp <bdi>{shortDay(opened)}</bdi></span> : "חומר שיווקי ב-WhatsApp"}
+      </button>
+      {asking && (
+        <Dialog title={`חומר שיווקי ל${dash(lead.name)}`} sub={<>ב-WhatsApp אל <bdi dir="ltr">{fmtPhone(lead.phone)}</bdi></>} onClose={() => setAsking(false)}>
+          {opened && <div style={{ ...styles.dupBox, marginBottom: 12 }}><AlertCircle size={17} style={{ flexShrink: 0, marginTop: 2 }} /><div>ההודעה כבר נפתחה לליד הזה ב-{opened}. אם היא נשלחה, רואים אותה בשיחה.</div></div>}
+          <div style={styles.segRow} role="radiogroup" aria-label="נוסח ההודעה">
+            {[[true, "כבר דיברנו"], [false, "עוד לא דיברנו"]].map(([v, label]) => (
+              <button key={label} type="button" role="radio" aria-checked={talked === v} onClick={() => setTalked(v)} style={{ ...styles.segBtn, ...(talked === v ? styles.segBtnOn : {}) }}>{label}</button>
+            ))}
+          </div>
+          <div style={styles.waPreview} aria-label="ההודעה">
+            {text.split("\n").map((line, i) => <div key={i} style={{ minHeight: 10 }}>{/^https:/.test(line) ? <span dir="ltr" style={styles.waPreviewLink}>{line}</span>
+              : line.split("*").map((bit, k) => (k % 2 ? <b key={k}>{bit}</b> : bit))}</div>)}
+          </div>
+          <div style={styles.dialogNote}>ההודעה תיפתח מוכנה ב-WhatsApp שלך. אפשר לשנות אותה שם, והיא יוצאת רק כשלוחצים שם על שליחה.</div>
+          <div style={styles.dialogBtns}>
+            <a href={`${chat}?text=${encodeURIComponent(text)}`} target="_blank" rel="noopener noreferrer" onClick={onOpen} style={{ ...styles.mainBtn, ...styles.waOpen }}><MessageCircle size={18} /> פתיחה ב-WhatsApp</a>
+            <SideBtn onClick={() => setAsking(false)}>ביטול</SideBtn>
           </div>
         </Dialog>
       )}
@@ -6747,7 +6837,12 @@ const styles = {
   summaryLabel: { fontSize: 14, color: KAPPA.sub, fontWeight: 600, marginBottom: 7 },
   summaryText: { fontSize: 14, color: KAPPA.graphite, lineHeight: 1.7, margin: "0 0 12px", whiteSpace: "pre-wrap" },
   meetingLinkOpen: { display: "inline-flex", alignItems: "center", gap: 6, fontSize: 14, fontWeight: 700, color: KAPPA.tealDark, textDecoration: "none", margin: "-4px 0 14px" },
-  marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "8px 14px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}66`, fontSize: 15, fontWeight: 700, fontFamily: FONT, minHeight: 42 },
+  marketingRow: { display: "flex", flexWrap: "wrap", gap: 8, marginTop: 10 },
+  marketingCell: { flex: "1 1 210px", minWidth: 0, marginTop: 0 },
+  waPreview: { marginTop: 12, padding: "12px 14px", borderRadius: 12, background: "#F1F8F4", border: "1px solid #CFE6DA", color: KAPPA.ink, fontSize: 15, lineHeight: 1.55, maxHeight: "38vh", overflowY: "auto", overflowWrap: "anywhere" },
+  waPreviewLink: { display: "block", textAlign: "right", color: KAPPA.tealDark, fontSize: 14 },
+  waOpen: { textDecoration: "none", boxSizing: "border-box" },
+  marketingBtn: { width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 7, padding: "8px 8px", borderRadius: 10, background: "#fff", color: KAPPA.tealDark, border: `1.5px solid ${KAPPA.teal}66`, fontSize: 15, fontWeight: 700, fontFamily: FONT, minHeight: 42 },
   marketingBtnSent: { background: "#F3FBF7", color: "#047857", border: "1.5px solid #BBE5D3" },
   aiSummaryResult: { background: "#F8FAFC", borderRadius: 10, padding: "12px 14px", border: `1px solid ${KAPPA.teal}33`, margin: "0 0 14px" },
   journeyPromo: { background: `linear-gradient(135deg, ${KAPPA.tealSoft}, #F0FBFC)`, borderRadius: 14, padding: "15px 16px", marginBottom: 0, border: `1px solid ${KAPPA.teal}22`, marginTop: 16 },
