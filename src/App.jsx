@@ -6096,13 +6096,16 @@ const signName = (email, name) => {
   const first = String(name || "").trim().split(/\s+/)[0];
   return SIGN_AS[String(email || "").trim().toLowerCase()] || (/^[א-ת]/.test(first) ? first : "");
 };
+// Questions and next steps with investors go to Ofer, whoever sends the message.
+const CONTACT = { first: "עופר", name: "עופר מושקוביץ", phone: "054-2376933" };
 function marketingText({ lead, talked, from }) {
+  const byContact = from === CONTACT.first;
   const first = String(lead.name || "").trim().split(/\s+/)[0];
   return [
     first ? `הי ${first},` : "הי,",
     ...(talked
       ? ["תודה על השיחה, היה נעים להכיר.", "כפי שסיכמנו, הנה החומרים על קבוצת קאפה:"]
-      : [from ? `אני ${from} מקבוצת קאפה.` : "כאן קבוצת קאפה.", "לפני שנדבר, הנה כמה חומרים להיכרות איתנו:"]),
+      : [from ? `אני ${from} מקבוצת קאפה.` : "כאן קבוצת קאפה.", byContact ? "לפני שנדבר, הנה כמה חומרים להיכרות איתנו:" : "הנה כמה חומרים להיכרות איתנו:"]),
     "",
     "*מצגת קבוצת קאפה*",
     DECK_LINK,
@@ -6113,7 +6116,9 @@ function marketingText({ lead, talked, from }) {
     "*קפטן קאפה*, העוזר הדיגיטלי שלנו לכל שאלה על ההשקעה",
     CAPTAIN_LINK,
     "",
-    talked ? "אשמח לענות על כל שאלה, כאן או בשיחה." : "אשמח לענות על כל שאלה ולתאם שיחה.",
+    byContact
+      ? `אשמח לענות על כל שאלה${talked ? "" : " ולתאם שיחה"}, כאן או בטלפון ${CONTACT.phone}.`
+      : `${talked ? "לכל שאלה ולהמשך התהליך" : "לכל שאלה ולתיאום שיחה"} אפשר לפנות ל${CONTACT.name}: ${CONTACT.phone}`,
     from || "קבוצת קאפה",
   ].join("\n");
 }
