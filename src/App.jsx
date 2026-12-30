@@ -5,7 +5,7 @@ import {
   ArrowLeft, Target, Wallet, CalendarClock,
   RefreshCw, AlertCircle, Pencil, LayoutGrid, List, LogOut, UserCog,
   Maximize2, Minimize2, Trash2, Archive, RotateCcw, Megaphone, Power, Bell, ChevronDown, Lock,
-  MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus
+  MessageCircle, ClipboardCheck, BarChart3, MoreHorizontal, Copy, SlidersHorizontal, CalendarPlus, Mic, Square
 } from "lucide-react";
 
 // ============ API ============
@@ -5924,6 +5924,119 @@ function InlineDate({ value, onCommit, placeholder = "—", inputStyle, disabled
   );
 }
 
+// Speaking instead of typing, with the browser's own speech recognition
+// (Chrome, Edge, Safari). Where the browser has none, the button isn't shown.
+const SpeechRec = typeof window !== "undefined" ? window.SpeechRecognition || window.webkitSpeechRecognition : undefined;
+// Chrome on Android repeats earlier words when it listens continuously, so
+// there each phrase is its own session and the next one starts by itself.
+const ONE_PHRASE = typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+const DICTATE_ERRORS = {
+  "not-allowed": "אין גישה למיקרופון. צריך לאשר אותה לאתר בהגדרות הדפדפן.",
+  "service-not-allowed": "ההקלדה בדיבור חסומה בדפדפן או במכשיר הזה.",
+  "audio-capture": "לא נמצא מיקרופון.",
+  network: "אין כרגע חיבור לשירות זיהוי הדיבור. כדאי לנסות שוב.",
+  "language-not-supported": "הדפדפן הזה לא תומך בהקלדה בדיבור בעברית.",
+};
+let stopOtherDictation = null; // only one box listens at a time
+// Adds what is said to the end of the box's text, as it is being said. Typing
+// in the box, saving, or closing it stops the listening at once.
+function DictateBtn({ value, onText, box, disabled }) {
+  const isMobile = useIsMobile();
+  const [on, setOn] = useState(false);
+  const [error, setError] = useState("");
+  const live = useRef(null); // the current listening; null = whatever arrives is ignored
+  const text = useRef(value); // the box's text as this button last knew it
+  const sent = useRef([]); // dictated texts the box hasn't shown yet, and the one it shows
+  const say = useRef(onText);
+  say.current = onText;
+  const drop = useCallback(() => {
+    const cur = live.current;
+    live.current = null;
+    if (stopOtherDictation === drop) stopOtherDictation = null;
+    setOn(false);
+    if (cur && cur.rec) { try { cur.rec.abort(); } catch { /* already ended */ } }
+  }, []);
+  useEffect(() => drop, [drop]);
+  useEffect(() => { if (disabled) drop(); }, [disabled, drop]);
+  useEffect(() => {
+    // Not the text that was dictated: someone typed, or the box was emptied.
+    const at = sent.current.lastIndexOf(value);
+    if (at >= 0) sent.current = sent.current.slice(at);
+    else if (value !== text.current) { text.current = value; drop(); setError(""); }
+    const el = box.current;
+    if (!el) return;
+    if (!value) el.style.height = "";
+    else if (live.current) {
+      // Long dictation: the box grows, and the newest words stay in view.
+      if (el.scrollHeight > el.clientHeight) el.style.height = `${Math.min(el.scrollHeight + 4, 320)}px`;
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [value, box, drop]);
+  const listen = (cur) => {
+    const rec = new SpeechRec();
+    rec.lang = "he-IL";
+    rec.interimResults = true;
+    rec.continuous = !ONE_PHRASE;
+    const base = text.current;
+    let heard = false;
+    rec.onresult = (e) => {
+      if (live.current !== cur || cur.rec !== rec) return;
+      const said = Array.from(e.results, (x) => x[0].transcript.trim()).filter(Boolean).join(" ");
+      if (!said) return;
+      heard = true;
+      cur.quiet = 0;
+      text.current = base + (base && !/\s$/.test(base) ? " " : "") + said;
+      sent.current.push(text.current);
+      say.current(text.current);
+    };
+    rec.onerror = (e) => {
+      if (live.current !== cur || e.error === "no-speech" || e.error === "aborted") return;
+      cur.stopping = true;
+      setError(DICTATE_ERRORS[e.error] || "ההקלדה בדיבור נעצרה. כדאי לנסות שוב.");
+    };
+    rec.onend = () => {
+      if (live.current !== cur || cur.rec !== rec) return;
+      // The browser ends the listening after a pause. It goes on until the
+      // button is pressed, or until nothing was said several times in a row.
+      if (!heard) cur.quiet += 1;
+      if (cur.stopping || cur.quiet >= 3) { drop(); return; }
+      try { listen(cur); } catch { drop(); }
+    };
+    cur.rec = rec;
+    rec.start();
+  };
+  const toggle = () => {
+    if (on) {
+      // stop() still delivers the last words; the box takes them as they come.
+      if (live.current) { live.current.stopping = true; try { live.current.rec.stop(); } catch { drop(); } }
+      setOn(false);
+      return;
+    }
+    drop(); // a listening that was stopped but hasn't ended yet
+    if (stopOtherDictation) stopOtherDictation();
+    stopOtherDictation = drop;
+    setError("");
+    text.current = value;
+    sent.current = [value];
+    const cur = { rec: null, quiet: 0, stopping: false };
+    live.current = cur;
+    try { listen(cur); setOn(true); } catch { drop(); setError("ההקלדה בדיבור נעצרה. כדאי לנסות שוב."); return; }
+    // With the cursor in the box Enter saves; on a phone that would open the keyboard.
+    if (!isMobile && box.current) box.current.focus();
+  };
+  if (!SpeechRec) return null;
+  return (
+    <>
+      <button type="button" disabled={disabled} aria-pressed={on} onClick={toggle}
+        title={on ? "עצירת ההקלדה בדיבור" : "מדברים, והטקסט נכתב בהערה"}
+        style={{ ...styles.dictateBtn, ...(on ? styles.dictateOn : {}), ...(disabled ? { opacity: 0.5, cursor: "default" } : {}) }}>
+        {on ? <><Square size={13} fill="currentColor" className="dictate-live" /> מקשיב… לחיצה לעצירה</> : <><Mic size={16} /> הקלדה בדיבור</>}
+      </button>
+      {error && <div role="alert" style={{ ...styles.saveFailed, flexBasis: "100%", marginTop: 0 }}><AlertCircle size={16} style={{ flexShrink: 0 }} /> {error}</div>}
+    </>
+  );
+}
+
 // The lead's notes: newest first, each with its date and who wrote it. A new
 // note is saved on its own, without opening any form.
 function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
@@ -5936,6 +6049,7 @@ function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
   // The note being edited is held by its full stored text, so an edit always
   // lands on the right note even if others were added meanwhile.
   const [editing, setEditing] = useState(null); // { raw, text }
+  const draftBox = useRef(null), editBox = useRef(null);
   const dirty = draft.trim() !== "" || !!(editing && editing.text.trim() !== (entries.find((n) => n.raw === editing.raw) || {}).text);
   useEffect(() => { if (onDirty) onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
   const addNote = async () => {
@@ -5971,14 +6085,17 @@ function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
       <h3 style={styles.blockTitle}>הערות</h3>
       {canEdit && (
         <div style={{ marginBottom: entries.length ? 14 : 0 }}>
-          <textarea
+          <textarea ref={draftBox}
             style={{ ...styles.input, minHeight: draft ? 84 : 48, resize: "vertical", lineHeight: 1.5, ...(failed ? { borderColor: "#B42318" } : {}) }}
             placeholder="הוסף הערה…" aria-label="הערה חדשה" value={draft} readOnly={saving}
             onChange={(e) => { setDraft(e.target.value); setFailed(false); }}
             onKeyDown={enterSaves(addNote)}
           />
           {failed && <div style={styles.saveFailed}><AlertCircle size={16} style={{ flexShrink: 0 }} /> ההערה לא נשמרה. הטקסט נשאר כאן.</div>}
-          {draft.trim() && <MainBtn style={styles.smallMain} disabled={saving} onClick={addNote}>{saving ? "שומר…" : failed ? "לנסות שוב" : "שמור הערה"}</MainBtn>}
+          <div style={styles.noteBtns}>
+            {draft.trim() && <MainBtn style={{ ...styles.smallMain, marginTop: 0 }} disabled={saving} onClick={addNote}>{saving ? "שומר…" : failed ? "לנסות שוב" : "שמור הערה"}</MainBtn>}
+            <DictateBtn value={draft} box={draftBox} disabled={saving} onText={(t) => { setDraft(t); setFailed(false); }} />
+          </div>
         </div>
       )}
       {!entries.length && !canEdit && <div style={styles.histEmpty}>אין הערות.</div>}
@@ -5989,12 +6106,15 @@ function SummaryNotes({ lead, onSave, canEdit, myName, onDirty }) {
               {(n.date || n.by) && <div style={styles.noteDate}>{[n.date, n.by].filter(Boolean).join(" · ")}</div>}
               {editing && editing.raw === n.raw ? (
                 <>
-                  <textarea style={{ ...styles.input, minHeight: 84, resize: "vertical", lineHeight: 1.5 }} value={editing.text} autoFocus aria-label="עריכת ההערה"
+                  <textarea ref={editBox} style={{ ...styles.input, minHeight: 84, resize: "vertical", lineHeight: 1.5 }} value={editing.text} autoFocus aria-label="עריכת ההערה"
                     onChange={(e) => setEditing({ ...editing, text: e.target.value })}
                     onKeyDown={(e) => {
                       if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setEditing(null); return; }
                       enterSaves(saveEdit)(e);
                     }} />
+                  <div style={styles.noteBtns}>
+                    <DictateBtn value={editing.text} box={editBox} disabled={saving} onText={(t) => setEditing((cur) => (cur ? { ...cur, text: t } : cur))} />
+                  </div>
                   <div style={styles.noteEditBtns}>
                     <MainBtn style={styles.smallMain} disabled={!editing.text.trim() || saving} onClick={saveEdit}>{saving ? "שומר…" : "שמור"}</MainBtn>
                     <button style={styles.noteGhostBtn} disabled={saving} onClick={() => setEditing(null)}>ביטול</button>
@@ -6504,6 +6624,8 @@ const css = `
   ::-webkit-scrollbar-thumb { background: #CBD5E1; border-radius: 8px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .spin { animation: spin 1s linear infinite; }
+  @keyframes dictateLive { 50% { opacity: .3 } }
+  .dictate-live { animation: dictateLive 1.2s ease-in-out infinite; }
   @keyframes slideIn { from { transform: translateX(-30px); opacity:0 } to { transform:translateX(0); opacity:1 } }
   @keyframes toastIn { from { transform: translateY(20px); opacity:0 } to { transform:translateY(0); opacity:1 } }
   .cost-form-lg label { font-size: 15.5px !important; margin-bottom: 8px !important; }
@@ -6832,6 +6954,9 @@ const styles = {
   contactErr: { color: "#B42318", fontSize: 14, fontWeight: 600, marginTop: 5, textAlign: "center" },
   drawerNameInput: { fontSize: 20, fontWeight: 800, textAlign: "right", padding: "6px 10px" },
   noteEditIcon: { position: "absolute", left: 6, top: 6, width: 32, height: 32, display: "flex", alignItems: "center", justifyContent: "center", borderRadius: 7, border: "none", background: "transparent", color: KAPPA.sub, cursor: "pointer" },
+  noteBtns: { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginTop: 8 },
+  dictateBtn: { display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7, minHeight: 40, padding: "7px 14px", borderRadius: 10, border: `1.5px solid ${KAPPA.teal}66`, background: "#fff", color: KAPPA.tealDark, fontSize: 15, fontWeight: 600, cursor: "pointer", fontFamily: FONT },
+  dictateOn: { background: "#FEF3F2", border: "1.5px solid #F3C6C1", color: "#B42318" },
   noteEditBtns: { display: "flex", alignItems: "center", gap: 8, marginTop: 8 },
   noteGhostBtn: { background: "transparent", border: "none", color: KAPPA.graphite, fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: FONT, padding: "6px 4px" },
   contactBtn: { flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "9px 10px", borderRadius: 10, background: KAPPA.tealSoft, color: KAPPA.tealDark, textDecoration: "none", fontSize: 15, fontWeight: 600, direction: "ltr", minHeight: 44 },
